@@ -12,7 +12,7 @@ const io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 3e6 })
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/health', (_req, res) => res.send('ok'));
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3000S;
 const MAX_PLAYERS = 8;
 const SELECT_SECONDS = 45;
 const RESULT_MS = 4500;
@@ -514,4 +514,8 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => leave(socket));
 });
 
-server.listen(PORT, () => console.log(`언어사전 배틀 서버 실행 중: http://localhost:${PORT}`));
+const PORT = Number(process.env.PORT) || 3000;
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`언어사전 배틀 서버 실행 중: 0.0.0.0:${PORT}`);
+});
