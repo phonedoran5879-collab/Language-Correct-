@@ -175,36 +175,67 @@
    * 본래 뜻(또는 추가 정답)의 키워드와 어미·조사를 뗀 답이 연속으로 겹치는 길이를 재서
    * 필요한 글자 수 이상이면 정답. 가장 길게 겹친 글자 수(len)를 함께 돌려줌.
    */
-  function judgeDetail(answer, meaning) {
-    // 답은 어미를 뗀 형태와 그대로의 형태를 둘 다 비교 (본래 뜻 쪽은 이미 어미가 빠져 있어 어미로 점수가 부풀지 않음)
-    const rawAns = tokens(answer).filter((t) => !ENDING_SET.has(t));
-    const ans = [...new Set([...keywords(answer), ...rawAns])];
-    const meanings = (Array.isArray(meaning) ? meaning : [meaning]).filter(Boolean);
-    const keys = meanings.flatMap((v) => keywords(v));
-    if (!keys.length) {
-      // 뜻이 너무 짧아 키워드가 없을 때(예: "가다"): 뜻 전체가 그대로 들어 있으면 정답
-      const compact = (x) => tokens(x).join('');
-      const a = compact(answer);
-      for (const v of meanings) {
-        const m = compact(v);
-        if (m.length > 0 && a.includes(m)) return { ok: true, len: chars(m).length };
-      }
-      return { ok: false, len: 0 };
-    }
-    let best = 0;
+  /** 뜻 하나에서 판정용 키워드 뽑기 (어미·조사 제거, 한 글자 낱말도 포함, 중복 제거) */
+  function meaningKeys(text) {
+    return [...new Set(tokens(text).filter((t) => !ENDING_SET.has(t)).map(stripEnding).filter(Boolean))];
+  }
+
+  /** 한 글자 키워드는 답의 낱말이 그 글자 그대로이거나, 그 글자 + 조사(별이, 별을, 별은 …)일 때만 인정 */
+  function matchOne(key, ans) {
+    return ans.some((t) => t === key || (t.startsWith(key) && (ENDING_SET.has(t.slice(key.length)) || t.slice(key.length) === '이')));
+  }
+
+  /** 뜻 하나와 비교해 맞힌 글자 수 합계 */
+  function matchedLetters(ans, meaning) {
+    const keys = meaningKeys(meaning);
+    if (!keys.length) return 0;
+    let total = 0;
     for (const k of keys) {
+      const kl = chars(k).length;
+      if (kl === 1) { if (matchOne(k, ans)) total += 1; continue; }
       const need = needFor(k);
+      let best = 0;
       for (const a of ans) {
         const n = longestCommon(k, a);
         if (n >= need && n > best) best = n;
+      }
+      total += best;
+    }
+    return total;
+  }
+
+  /**
+   * 정답 판정 (자세히)
+   * 본래 뜻(또는 추가 정답)의 낱말마다, 어미·조사를 뗀 답과 연속으로 겹치는 글자 수를 재서 모두 더함.
+   * - 한 글자 낱말(예: 별): 그 글자를 그대로 적으면 1글자
+   * - 2~3글자 낱말: 2글자 이상 겹쳐야 인정
+   * - 4글자 이상 낱말: 3글자 이상 겹쳐야 인정
+   * 합계가 1 이상이면 정답, len = 맞힌 글자 수 합계 (뜻 여러 개면 가장 많이 맞힌 쪽)
+   */
+  function judgeDetail(answer, meaning) {
+    const rawAns = tokens(answer).filter((t) => !ENDING_SET.has(t));
+    const ans = [...new Set([...rawAns.map(stripEnding), ...rawAns])];
+    const meanings = (Array.isArray(meaning) ? meaning : [meaning]).filter(Boolean);
+    let best = 0;
+    for (const v of meanings) best = Math.max(best, matchedLetters(ans, v));
+    if (best === 0) {
+      // 뜻이 어미뿐이라 키워드가 없을 때(예: "하다"): 뜻 전체가 그대로 들어 있으면 정답
+      const compact = (x) => tokens(x).join('');
+      const a = compact(answer);
+      for (const v of meanings) {
+        if (meaningKeys(v).length) continue;
+        const m = compact(v);
+        if (m.length > 0 && a.includes(m)) return { ok: true, len: chars(m).length };
       }
     }
     return { ok: best > 0, len: best };
   }
   const judge = (answer, meaning) => judgeDetail(answer, meaning).ok;
 
-  /** 맞힌 글자 수에 따른 점수: 2글자 10점, 그 뒤로 한 글자 늘 때마다 +6, +7, +8 … 점점 더 많이 */
+  /** 맞힌 글자 수에 따른 점수: 1글자 5점, 2글자 10점, 그 뒤로 한 글자 늘 때마다 +6, +7, +8 … 점점 더 많이 */
   function letterPoints(n) {
+    if (n <= 0) return 0;
+    if (n === 1) return 5;
     let p = 10;
     for (let k = 3; k <= n; k++) p += k + 3;
     return p;

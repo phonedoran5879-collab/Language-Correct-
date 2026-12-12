@@ -461,11 +461,9 @@ io.on('connection', (socket) => {
     p.lastAnswerAt = now;
     const verdict = L.judgeDetail(text, [g.current.m, ...(g.current.answers || [])]);
     if (verdict.ok) {
-      const remain = Math.max(0, g.turnEndsAt - now);
-      // 맞힌 글자 수가 많을수록 점수가 더 크게 늘어남 + 남은 시간 보너스
+      // 점수는 맞힌 글자 수로만 정함 (같은 글자 수 = 같은 점수)
       const letterPts = L.letterPoints(verdict.len);
-      const timePts = Math.ceil(remain / 1000);
-      let points = letterPts + timePts;
+      let points = letterPts;
       const doubled = p.double;
       if (p.double) { points *= 2; p.double = false; }
       p.score += points;
@@ -475,7 +473,7 @@ io.on('connection', (socket) => {
       g.startPos = g.turnPos + g.dir;
       io.to(room.code).emit('wordResult', {
         success: true, playerId: p.id, playerName: p.name, answer: text, points, doubled,
-        matchLen: verdict.len, letterPts, timePts,
+        matchLen: verdict.len, letterPts,
         word: g.current.w, meaning: g.current.m, pieces: piecesWithMeaning(room),
         glyphs: g.dicts[g.current.di].glyphs || {}
       });

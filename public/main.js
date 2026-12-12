@@ -1165,7 +1165,7 @@ socket.on('wordResult', (r) => {
     const gl = sanitizeGlyphs(r.glyphs);
     showResult(`<h2>🎉 ${esc(r.playerName)} 정답! +${r.points}${r.doubled ? ' (2배!)' : ''}</h2>
       <div class="muted">적은 답: “${esc(r.answer)}”</div>
-      <div class="rc-score">🔤 ${r.matchLen}글자 일치 ${r.letterPts}점 + ⏱ 남은 시간 ${r.timePts}점${r.doubled ? ' → ✨2배' : ''}</div>
+      <div class="rc-score">🔤 ${r.matchLen}글자 일치 → ${r.letterPts}점${r.doubled ? ' × ✨2배' : ''}</div>
       <div class="rc-word">${glyphHtml(r.word, gl)}</div>
       <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`, false);
     addLog(`🎉 ${r.playerName} 정답! “${r.answer}” (${r.matchLen}글자 일치) → +${r.points}`, 'good');
