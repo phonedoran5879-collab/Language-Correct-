@@ -72,7 +72,7 @@ h3 { font-size: 20px; }
 .count.over { background: rgba(255, 93, 93, 0.2); color: var(--bad); }
 .grid-rows { display: flex; flex-direction: column; gap: 6px; }
 .g-row { display: grid; grid-template-columns: 130px 1fr 34px; gap: 6px; }
-.w-row { display: grid; grid-template-columns: 1fr 1.4fr 34px; gap: 6px; align-items: start; }
+.w-row { display: grid; grid-template-columns: 1fr 1.2fr 1.2fr 34px; gap: 6px; align-items: start; }
 .w-row .w-info { grid-column: 1 / -1; font-size: 12px; margin: -2px 0 4px 4px; }
 .w-info.ok { color: var(--good); }
 .w-info.bad { color: var(--bad); }
@@ -206,5 +206,16 @@ h3 { font-size: 20px; }
   .item-slot { width: 52px; height: 52px; }
   .g-row { grid-template-columns: 90px 1fr 34px; }
   .w-row { grid-template-columns: 1fr 34px; }
-  .w-row .w-mean { grid-column: 1 / 2; }
+  .w-row .w-word { grid-column: 1 / 2; }
+  .w-row .w-mean, .w-row .w-answers { grid-column: 1 / -1; }
+  .w-row .x { grid-column: 2; grid-row: 1; }
 }
+
+/* 직접 그리는 기본문법 */
+.draw-grammar { margin-top: 18px; padding: 14px; border: 1px solid rgba(255,255,255,.16); border-radius: 14px; background: rgba(0,0,0,.18); }
+.draw-grammar h4 { margin: 0 0 6px; }
+#grammar-canvas { display:block; width:min(100%,240px); aspect-ratio:1; height:auto; background:#fff; border:2px solid #777; border-radius:8px; touch-action:none; cursor:crosshair; image-rendering:pixelated; }
+.draw-grammar .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.draw-grammar input { flex:1 1 150px; min-width:120px; }
+.w-answers { min-width:0; }
+.chip { font-family: "Noto Sans KR", sans-serif; }

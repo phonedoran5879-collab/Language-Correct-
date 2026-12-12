@@ -7,7 +7,7 @@
   const LIMIT_NORMAL = 30;     // 일반 판: 기본문법 최대 30개
   const LIMIT_EXTENDED = 60;   // 확장 옵션: 최대 60개
   const MAX_WORD_LEN = 40;     // 단어 최대 길이
-  const MAX_GRAMMAR_LEN = 10;  // 기본문법 문자열 하나의 최대 길이
+  const MAX_GRAMMAR_LEN = 24;  // 기본문법 문자열 하나의 최대 길이
   const MAX_WORDS = 500;       // 사전당 단어 수 상한
 
   // 판정 때 떼어 내는 어미·조사 (긴 것부터 검사)
@@ -81,16 +81,17 @@
     const words = [];
     const seenW = new Set();
     for (const x of Array.isArray(raw.words) ? raw.words : []) {
-      const w = String((x && x.w) || '').trim();
+      const w = String((x && x.w) || '').trim().replace(/\s+/g, ' ');
       const m = String((x && x.m) || '').trim().slice(0, 200);
+      const answers = Array.isArray(x && x.answers) ? x.answers.map(v => String(v || '').trim()).filter(Boolean).slice(0, 20) : [];
       if (!w) continue;
       if (seenW.has(w)) { errors.push(`단어 "${w}"이(가) 중복돼요`); continue; }
       if (chars(w).length > MAX_WORD_LEN) { errors.push(`단어 "${w}"이(가) ${MAX_WORD_LEN}자를 넘어요`); continue; }
       if (!m) { errors.push(`단어 "${w}"의 뜻이 비어 있어요`); continue; }
-      const pieces = segment(w, strs);
+      const pieces = segment(w.replace(/\s+/g, ''), strs);
       if (!pieces) { errors.push(`단어 "${w}"은(는) 기본문법만으로 만들 수 없어요`); continue; }
       seenW.add(w);
-      words.push({ w, m, pieces });
+      words.push({ w, m, answers, pieces });
       if (words.length >= MAX_WORDS) break;
     }
     if (!words.length) errors.push('쓸 수 있는 단어가 없어요');
@@ -141,13 +142,15 @@
   /** 정답 판정: 본래 뜻의 키워드와 (어미 제외) 연속 2글자 이상 일치하면 정답 */
   function judge(answer, meaning) {
     const ans = keywords(answer);
-    const keys = keywords(meaning);
+    const meanings = Array.isArray(meaning) ? meaning : [meaning];
+    const keys = meanings.flatMap((v) => keywords(v));
     if (!keys.length) {
-      // 뜻이 너무 짧아 키워드가 없을 때(예: "가다"): 뜻 전체가 그대로 들어 있으면 정답
       const compact = (s) => tokens(s).join('');
-      const m = compact(meaning);
       const a = compact(answer);
-      return m.length > 0 && a.includes(m);
+      return meanings.some((v) => {
+        const m = compact(v);
+        return m.length > 0 && a.includes(m);
+      });
     }
     for (const k of keys) for (const a of ans) if (shareTwo(k, a)) return true;
     return false;

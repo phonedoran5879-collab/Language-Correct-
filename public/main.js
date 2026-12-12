@@ -179,7 +179,7 @@ $('#in-import').onchange = async (e) => {
         id: uid(),
         name: String(x.name || '불러온 사전').slice(0, 30),
         grammar: (Array.isArray(x.grammar) ? x.grammar : []).map((g) => ({ s: String(g.s || ''), m: String(g.m || '') })),
-        words: (Array.isArray(x.words) ? x.words : []).map((w) => ({ w: String(w.w || ''), m: String(w.m || '') }))
+        words: (Array.isArray(x.words) ? x.words : []).map((w) => ({ w: String(w.w || ''), m: String(w.m || ''), answers: Array.isArray(w.answers) ? w.answers.map(v => String(v)) : [] }))
       });
       n++;
     }
@@ -231,13 +231,24 @@ function renderEditor() {
     <div class="ed-section"><label class="field">사전 이름<input id="ed-name" maxlength="30"></label></div>
     <div class="ed-section">
       <h3>기본문법 <span id="g-count" class="count"></span></h3>
-      <p class="hint">아주 간단한 뜻을 가진 문자열이에요. 단어는 이 문자열들만 조합해서(중복 가능, 최대 40자) 만들어요. 일반 판은 30개까지, 확장 문법 옵션을 켜면 60개까지 쓸 수 있어요.</p>
+      <p class="hint">아주 간단한 뜻을 가진 문자열이에요. 단어는 이 문자열들만 조합해서(중복 가능, 띄어쓰기 허용, 최대 40자) 만들어요. 일반 판은 30개까지, 확장 문법 옵션을 켜면 60개까지 쓸 수 있어요.</p>
       <div id="g-rows" class="grid-rows"></div>
       <button id="btn-g-add" class="btn small" style="margin-top:8px">+ 기본문법 추가</button>
+      <div class="draw-grammar">
+        <h4>✏️ 직접 그려서 기본문법 만들기</h4>
+        <p class="hint">검은색으로 그린 모양을 점자 블록 문자로 변환해 기본문법에 추가해요. 작은 격자라 단순한 모양을 권장해요.</p>
+        <canvas id="grammar-canvas" width="240" height="240" aria-label="기본문법 그리기"></canvas>
+        <div class="row">
+          <button id="btn-draw-clear" class="btn small" type="button">지우기</button>
+          <input id="draw-grammar-meaning" placeholder="그림 문법의 뜻" maxlength="40">
+          <button id="btn-draw-add" class="btn small primary" type="button">그림을 기본문법으로 추가</button>
+        </div>
+        <small id="draw-status" class="muted">검은색 펜으로 원하는 문자를 그려 주세요.</small>
+      </div>
     </div>
     <div class="ed-section">
       <h3>단어 <span id="w-count" class="count"></span></h3>
-      <p class="hint">아래 조각을 누르면 마지막으로 누른 단어 칸 뒤에 붙어요. 오른쪽 칸의 뜻이 정답 판정 기준이 돼요.</p>
+      <p class="hint">아래 조각을 누르면 마지막으로 누른 단어 칸 뒤에 붙어요. 뜻 외에 쉼표로 구분한 중복 정답도 등록할 수 있어요.</p>
       <div id="chips" class="chips"></div>
       <div id="w-rows" class="grid-rows"></div>
       <button id="btn-w-add" class="btn small" style="margin-top:8px">+ 단어 추가</button>
@@ -253,6 +264,45 @@ function renderEditor() {
   nameIn.oninput = () => { draft.name = nameIn.value; };
   $('#btn-g-add').onclick = () => { draft.grammar.push({ s: '', m: '' }); renderGrammarRows(); const ins = $('#g-rows').querySelectorAll('input'); ins[ins.length - 2]?.focus(); };
   $('#btn-w-add').onclick = () => { draft.words.push({ w: '', m: '' }); renderWordRows(); const ins = $('#w-rows').querySelectorAll('.w-word'); ins[ins.length - 1]?.focus(); };
+  // 8×16 픽셀을 Braille 문자 4×4개로 압축해, 검은 모양만 기본문법 문자열로 저장
+  const drawCanvas = $('#grammar-canvas');
+  const drawCtx = drawCanvas.getContext('2d');
+  drawCtx.fillStyle = '#fff'; drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
+  drawCtx.strokeStyle = '#000'; drawCtx.lineWidth = 18; drawCtx.lineCap = 'round'; drawCtx.lineJoin = 'round';
+  let drawing = false;
+  const drawPoint = (e) => {
+    const r = drawCanvas.getBoundingClientRect();
+    return { x: (e.clientX-r.left)*drawCanvas.width/r.width, y: (e.clientY-r.top)*drawCanvas.height/r.height };
+  };
+  drawCanvas.onpointerdown = (e) => { drawing = true; drawCanvas.setPointerCapture(e.pointerId); const p = drawPoint(e); drawCtx.beginPath(); drawCtx.moveTo(p.x,p.y); drawCtx.lineTo(p.x+0.1,p.y+0.1); drawCtx.stroke(); };
+  drawCanvas.onpointermove = (e) => { if (!drawing) return; const p = drawPoint(e); drawCtx.lineTo(p.x,p.y); drawCtx.stroke(); };
+  drawCanvas.onpointerup = drawCanvas.onpointercancel = () => { drawing = false; };
+  $('#btn-draw-clear').onclick = () => { drawCtx.fillStyle='#fff'; drawCtx.fillRect(0,0,240,240); $('#draw-status').textContent='그림을 지웠어요.'; };
+  $('#btn-draw-add').onclick = () => {
+    const imageData = drawCtx.getImageData(0, 0, 240, 240).data;
+    const pixels = Array.from({length:16}, (_,y) => Array.from({length:8}, (_,x) => {
+      let dark = 0;
+      for (let sy=0; sy<3; sy++) for (let sx=0; sx<3; sx++) {
+        const px = Math.min(239, Math.floor((x+(sx+0.5)/3)*240/8));
+        const py = Math.min(239, Math.floor((y+(sy+0.5)/3)*240/16));
+        if (imageData[(py*240+px)*4] < 128) dark++;
+      }
+      return dark >= 2;
+    }));
+    const bits = [[1,4],[2,5],[3,6],[7,8]];
+    let encoded = '';
+    for (let by=0; by<4; by++) for (let bx=0; bx<4; bx++) {
+      let mask=0;
+      for (let ry=0; ry<4; ry++) for (let cx=0; cx<2; cx++) if (pixels[by*4+ry][bx*2+cx]) mask |= 1 << (bits[ry][cx]-1);
+      encoded += String.fromCodePoint(0x2800 + mask);
+    }
+    if (encoded.replace(/\u2800/g,'').length === 0) { $('#draw-status').textContent='먼저 검은색으로 모양을 그려 주세요.'; return; }
+    if (grammarStrs().includes(encoded)) { $('#draw-status').textContent='같은 그림 문법이 이미 있어요.'; return; }
+    draft.grammar.push({s:encoded,m:$('#draw-grammar-meaning').value.trim()});
+    renderGrammarRows();
+    $('#draw-status').textContent='그림 문법을 기본문법에 추가했어요.';
+  };
+
   $('#btn-save').onclick = saveDraft;
   $('#btn-export').onclick = exportDraft;
   $('#btn-del').onclick = () => {
@@ -330,7 +380,7 @@ function wordInfo(w) {
   if (!w) return { cls: '', text: '' };
   const len = L.chars(w).length;
   if (len > L.MAX_WORD_LEN) return { cls: 'bad', text: `✗ ${len}/${L.MAX_WORD_LEN}자 — 너무 길어요` };
-  const seg = L.segment(w, grammarStrs());
+  const seg = L.segment(w.replace(/\s+/g, ''), grammarStrs());
   if (!seg) return { cls: 'bad', text: `✗ 기본문법만으로 만들 수 없어요 (${len}/${L.MAX_WORD_LEN}자)` };
   const map = new Map(draft.grammar.map((g) => [g.s.trim(), g.m]));
   return { cls: 'ok', text: `✓ ${seg.map((p) => `${p}(${map.get(p) || '?'})`).join(' + ')} · ${len}/${L.MAX_WORD_LEN}자` };
@@ -353,13 +403,18 @@ function renderWordRows() {
     row.className = 'w-row';
     const wi = document.createElement('input');
     wi.className = 'w-word';
-    wi.placeholder = '단어 (조각 조합)';
+    wi.placeholder = '단어 (띄어쓰기 가능)';
     wi.value = w.w;
     const mi = document.createElement('input');
     mi.className = 'w-mean';
     mi.placeholder = '뜻 (정답 기준)';
     mi.maxLength = 200;
     mi.value = w.m;
+    const ai = document.createElement('input');
+    ai.className = 'w-answers';
+    ai.placeholder = '중복 정답 (쉼표로 구분, 선택)';
+    ai.value = Array.isArray(w.answers) ? w.answers.join(', ') : '';
+    ai.oninput = () => { w.answers = ai.value.split(',').map(v => v.trim()).filter(Boolean); };
     const x = document.createElement('button');
     x.className = 'x';
     x.textContent = '✕';
@@ -369,7 +424,7 @@ function renderWordRows() {
     wi.oninput = () => { w.w = wi.value; const r = wordInfo(w.w); info.className = 'w-info ' + r.cls; info.textContent = r.text; updateCounts(); };
     mi.oninput = () => { w.m = mi.value; };
     x.onclick = () => { draft.words.splice(i, 1); renderWordRows(); };
-    row.append(wi, mi, x, info);
+    row.append(wi, mi, ai, x, info);
     box.appendChild(row);
   });
   refreshWordInfos();
@@ -379,7 +434,7 @@ function renderWordRows() {
 function saveDraft() {
   draft.name = draft.name.trim() || '이름 없는 사전';
   draft.grammar = draft.grammar.map((g) => ({ s: g.s.trim(), m: g.m.trim() }));
-  draft.words = draft.words.map((w) => ({ w: w.w.trim(), m: w.m.trim() }));
+  draft.words = draft.words.map((w) => ({ w: w.w.trim(), m: w.m.trim(), answers: Array.isArray(w.answers) ? w.answers.map(v => String(v).trim()).filter(Boolean) : [] }));
   const idx = dicts.findIndex((x) => x.id === editId);
   if (idx < 0) return;
   dicts[idx] = JSON.parse(JSON.stringify(draft));
