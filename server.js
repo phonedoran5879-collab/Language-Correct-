@@ -151,7 +151,7 @@ function nextWord(room) {
   const [di, wi] = g.deck[g.deckPos++];
   const d = g.dicts[di];
   const w = d.words[wi];
-  g.current = { di, w: w.w, m: w.m, pieces: w.pieces, ownerId: d.ownerId };
+  g.current = { di, w: w.w, m: w.m, answers: w.answers || [], pieces: w.pieces, ownerId: d.ownerId };
   g.failed = new Set();
   g.sealed = new Set();
   g.phase = 'reveal';
@@ -378,7 +378,7 @@ io.on('connection', (socket) => {
     const now = Date.now();
     if (!text || now - p.lastAnswerAt < 350) return;
     p.lastAnswerAt = now;
-    if (L.judge(text, g.current.m)) {
+    if (L.judge(text, [g.current.m, ...(g.current.answers || [])])) {
       const remain = Math.max(0, g.turnEndsAt - now);
       let points = 10 + Math.ceil(remain / 1000);
       const doubled = p.double;
