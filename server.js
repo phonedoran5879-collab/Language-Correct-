@@ -12,7 +12,7 @@ const io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 3e6 })
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/health', (_req, res) => res.send('ok'));
 
-const PORT = process.env.PORT || 3000S;
+const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 8;
 const SELECT_SECONDS = 45;
 const RESULT_MS = 4500;
