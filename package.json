@@ -1,0 +1,16 @@
+{
+  "name": "lexicon-battle",
+  "version": "1.0.0",
+  "description": "언어사전 배틀 - 나만의 언어사전으로 겨루는 3D 멀티플레이 게임",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
+}
