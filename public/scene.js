@@ -13,6 +13,13 @@ const V2 = (x, y) => new THREE.Vector2(x, y);
 const GLYPHS = 'ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎΑΒΓΔΘΛΞΠΣΦΨΩABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const rand = (a, b) => a + Math.random() * (b - a);
 
+// 지금 제시어 사전의 그림 문자 (글자 → 이미지)
+let glyphImgs = new Map();
+const glyphImg = (ch) => {
+  const img = glyphImgs.get(ch);
+  return img && img.complete && img.naturalWidth ? img : null;
+};
+
 export function createScene(canvas, opts = {}) {
   let high = opts.quality !== 'low';
 
@@ -540,6 +547,19 @@ export function createScene(canvas, opts = {}) {
       const idx = ((base + k) % r.strip.length + r.strip.length) % r.strip.length;
       const ch = r.strip[idx];
       const yy = Hc / 2 + (frac - k) * cell; // 위에서 아래로 굴러감
+      const img = glyphImg(ch);
+      if (img) {
+        const sz = 96;
+        g.globalAlpha = blur ? 0.6 : 1;
+        g.drawImage(img, Wc / 2 - sz / 2, yy - sz / 2 + 4, sz, sz);
+        if (blur) {
+          g.globalAlpha = 0.22;
+          g.drawImage(img, Wc / 2 - sz / 2, yy - sz / 2 - 26, sz, sz);
+          g.drawImage(img, Wc / 2 - sz / 2, yy - sz / 2 + 34, sz, sz);
+        }
+        g.globalAlpha = 1;
+        continue;
+      }
       g.fillStyle = blur ? 'rgba(60,20,50,0.6)' : '#3a0d22';
       g.fillText(ch, Wc / 2, yy + 4);
       if (blur) {
@@ -600,8 +620,10 @@ export function createScene(canvas, opts = {}) {
   // ================= 떠다니는 글자 & 먼지 =================
   const glyphCache = new Map();
   const glyphTex = (ch) => {
-    if (!glyphCache.has(ch)) glyphCache.set(ch, glyphTexture(ch));
-    return glyphCache.get(ch);
+    const src = glyphImgs.get(ch);
+    const key = src ? ch + src.src.length + src.src.slice(-32) : ch;
+    if (!glyphCache.has(key)) glyphCache.set(key, glyphTexture(ch, src));
+    return glyphCache.get(key);
   };
   const glyphs = [];
   for (let i = 0; i < 46; i++) {
@@ -803,7 +825,16 @@ export function createScene(canvas, opts = {}) {
   }
   requestAnimationFrame(frame);
 
-  return { setPlayers, setTurn, spinWord, clearReels, burst, jump, shake, setGlyphs, setQuality };
+  function setGlyphImages(map) {
+    glyphImgs = new Map();
+    for (const [ch, url] of Object.entries(map || {})) {
+      const img = new Image();
+      img.src = url;
+      glyphImgs.set(ch, img);
+    }
+  }
+
+  return { setPlayers, setTurn, spinWord, clearReels, burst, jump, shake, setGlyphs, setGlyphImages, setQuality };
 }
 
 // =====================================================================
@@ -1568,8 +1599,26 @@ function pageGlowTexture() {
   return tex(c);
 }
 
-function glyphTexture(ch) {
+function glyphTexture(ch, img) {
   const [c, g] = canvas(128, 128);
+  const t = tex(c);
+  if (img) {
+    // 검은 잉크 그림을 하얗게 빛나는 실루엣으로
+    const paint = () => {
+      const [m, mg] = canvas(96, 96);
+      mg.drawImage(img, 0, 0, 96, 96);
+      mg.globalCompositeOperation = 'source-in';
+      mg.fillStyle = '#fff';
+      mg.fillRect(0, 0, 96, 96);
+      g.clearRect(0, 0, 128, 128);
+      g.shadowColor = '#fff';
+      g.shadowBlur = 16;
+      g.drawImage(m, 16, 16);
+      t.needsUpdate = true;
+    };
+    if (img.complete && img.naturalWidth) paint(); else img.addEventListener('load', paint, { once: true });
+    return t;
+  }
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.font = `84px ${FONT}`;
@@ -1577,5 +1626,6 @@ function glyphTexture(ch) {
   g.shadowBlur = 18;
   g.fillStyle = '#fff';
   g.fillText(ch, 64, 70);
-  return tex(c);
+  t.needsUpdate = true;
+  return t;
 }

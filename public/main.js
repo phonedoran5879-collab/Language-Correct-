@@ -1,4 +1,6 @@
 /* 언어사전 배틀 - 클라이언트 */
+import { createMusic, parseYouTubeId } from './music.js';
+
 const L = window.LexShared;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +21,7 @@ import('./scene.js')
 
 const S = {
   myId: null,
+  hostKey: null,
   room: null,
   items: [],
   screen: 'home',
@@ -31,7 +34,67 @@ function ac() {
   if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch { actx = null; } }
   return actx;
 }
-document.addEventListener('pointerdown', () => { const a = ac(); if (a && a.state === 'suspended') a.resume(); });
+// ================= 소리 설정 & 배경음악 =================
+const VOL_MUSIC = 'lexbattle.vol.music';
+const VOL_SFX = 'lexbattle.vol.sfx';
+const readVol = (k, d) => { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && localStorage.getItem(k) !== null ? v : d; };
+let sfxVol = readVol(VOL_SFX, 80) / 100;
+const music = createMusic({ onError: (msg) => toast('🎵 ' + msg, 4000) });
+music.setPersonalVolume(readVol(VOL_MUSIC, 50) / 100);
+let previewing = false;
+
+function unlockAudio() {
+  const a = ac();
+  if (a && a.state === 'suspended') a.resume();
+  music.unlock();
+}
+document.addEventListener('pointerdown', unlockAudio);
+document.addEventListener('keydown', unlockAudio);
+
+function musicLabel(m) {
+  if (!m || m.kind === 'default') return '🪗 기본 뽕짝';
+  if (m.kind === 'file') return `📁 ${m.name}`;
+  return `▶️ 유튜브 · ${m.name}`;
+}
+
+/** 지금 상황에 맞는 곡 틀기: 게임 중엔 방장이 고른 음악, 그 밖엔 기본 뽕짝 */
+function syncMusic() {
+  const r = S.room;
+  const inGame = r && (r.state === 'playing' || r.state === 'ended');
+  if (!inGame && previewing && r) return; // 대기실 미리 듣기 중
+  previewing = false;
+  updatePreviewBtn();
+  const m = inGame ? r.music : null;
+  if (r) music.setHostVolume((r.options.musicVolume ?? 70) / 100);
+  playRoomMusic(m);
+  $('#now-playing').textContent = `지금 나오는 곡: ${musicLabel(m)}`;
+}
+function playRoomMusic(m) {
+  if (!m || m.kind === 'default') music.playDefault();
+  else if (m.kind === 'file') music.playFile(m.url);
+  else if (m.kind === 'youtube') music.playYouTube(m.videoId);
+}
+function updatePreviewBtn() {
+  const b = $('#btn-music-preview');
+  if (b) b.textContent = previewing ? '■ 미리 듣기 멈추기' : '▶ 미리 듣기';
+}
+
+// 내 소리 패널
+$('#btn-sound').onclick = (e) => { e.stopPropagation(); $('#sound-panel').classList.toggle('hidden'); };
+document.addEventListener('pointerdown', (e) => {
+  const panel = $('#sound-panel');
+  if (!panel.classList.contains('hidden') && !panel.contains(e.target) && e.target !== $('#btn-sound')) panel.classList.add('hidden');
+});
+function bindVol(id, key, def, apply) {
+  const el = $(id);
+  const val = $(id + '-val');
+  el.value = readVol(key, def);
+  val.textContent = el.value + '%';
+  el.oninput = () => { val.textContent = el.value + '%'; localStorage.setItem(key, el.value); apply(Number(el.value) / 100); };
+}
+bindVol('#vol-music', VOL_MUSIC, 50, (v) => music.setPersonalVolume(v));
+bindVol('#vol-sfx', VOL_SFX, 80, (v) => { sfxVol = v; });
+$('#now-playing').textContent = `지금 나오는 곡: ${musicLabel(null)}`;
 function beep(freq, dur, type = 'sine', vol = 0.08, delay = 0) {
   const a = ac();
   if (!a) return;
@@ -40,7 +103,8 @@ function beep(freq, dur, type = 'sine', vol = 0.08, delay = 0) {
   const g = a.createGain();
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
-  g.gain.setValueAtTime(vol, t);
+  if (sfxVol <= 0) return;
+  g.gain.setValueAtTime(vol * sfxVol, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g).connect(a.destination);
   o.start(t);
@@ -65,10 +129,10 @@ function showScreen(name) {
   $('#screen-lobby').classList.toggle('hidden', name !== 'lobby');
   $('#hud').classList.toggle('hidden', name !== 'game');
 }
-function toast(text, ms = 2600) {
+function toast(text, ms = 2600, html = false) {
   const d = document.createElement('div');
   d.className = 'toast';
-  d.textContent = text;
+  if (html) d.innerHTML = text; else d.textContent = text;
   $('#toast').appendChild(d);
   setTimeout(() => d.remove(), ms);
 }
@@ -87,8 +151,69 @@ const nameOf = (id) => (playerById(id) || {}).name || '???';
 // ================= 언어사전 저장소 =================
 const KEY = 'lexbattle.dicts.v1';
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
+
+// ----- 그림 문자 -----
+// 그린 모양 하나 = 사용자 정의 영역(U+E000~)의 글자 하나 + 그 글자의 PNG 이미지 (사전마다 glyphs에 저장)
+function glyphHtml(str, glyphs) {
+  return Array.from(String(str)).map((ch) => (
+    glyphs && typeof glyphs[ch] === 'string' && L.PNG_RE.test(glyphs[ch])
+      ? `<img class="gl" src="${glyphs[ch]}" alt="그림 문자" draggable="false">`
+      : esc(ch)
+  )).join('');
+}
+function sanitizeGlyphs(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) if (L.isGlyph(k) && typeof v === 'string' && L.PNG_RE.test(v)) out[k] = v;
+  return out;
+}
+function nextGlyphChar(d) {
+  const used = new Set([...Object.keys(d.glyphs || {}), ...Array.from((d.grammar || []).map((g) => g.s).join(''))]);
+  for (let c = L.GLYPH_START; c <= L.GLYPH_END; c++) {
+    const ch = String.fromCodePoint(c);
+    if (!used.has(ch)) return ch;
+  }
+  return null;
+}
+// 예전 버전에서 점자(⠿) 16글자로 저장된 그림을 진짜 그림 문자로 바꿔 줌
+function brailleToPng(str) {
+  const bits = [[1, 4], [2, 5], [3, 6], [7, 8]];
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  g.fillStyle = '#000';
+  const cell = 5.6, ox = (96 - 8 * cell) / 2, oy = (96 - 16 * cell) / 2;
+  Array.from(str).forEach((ch, i) => {
+    const mask = ch.codePointAt(0) - 0x2800;
+    const by = Math.floor(i / 4), bx = i % 4;
+    for (let ry = 0; ry < 4; ry++) for (let cx = 0; cx < 2; cx++) {
+      if (mask & (1 << (bits[ry][cx] - 1))) {
+        g.beginPath();
+        g.arc(ox + (bx * 2 + cx + 0.5) * cell, oy + (by * 4 + ry + 0.5) * cell, cell * 0.68, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  });
+  return c.toDataURL('image/png');
+}
+function migrateDict(d) {
+  d.grammar = Array.isArray(d.grammar) ? d.grammar : [];
+  d.words = Array.isArray(d.words) ? d.words : [];
+  d.glyphs = sanitizeGlyphs(d.glyphs);
+  for (const g of d.grammar) {
+    if (!/^[\u2800-\u28FF]{16}$/.test(g.s || '')) continue;
+    const ch = nextGlyphChar(d);
+    if (!ch) break;
+    const old = g.s;
+    d.glyphs[ch] = brailleToPng(old);
+    g.s = ch;
+    for (const w of d.words) w.w = String(w.w || '').split(old).join(ch);
+  }
+  return d;
+}
+
 function loadDicts() {
-  try { const v = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(v)) return v; } catch { /* 무시 */ }
+  try { const v = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(v)) return v.map(migrateDict); } catch { /* 무시 */ }
   return null;
 }
 function saveDicts() {
@@ -118,6 +243,7 @@ function sampleDict() {
   };
 }
 let dicts = loadDicts();
+if (dicts) saveDicts();
 if (!dicts) { dicts = [sampleDict()]; saveDicts(); }
 
 // ================= 메인 화면 =================
@@ -134,6 +260,7 @@ $('#btn-create').onclick = () => {
   socket.emit('createRoom', { name }, (res) => {
     if (!res.ok) { $('#home-status').textContent = res.error; return; }
     S.myId = res.you;
+    S.hostKey = res.hostKey || null;
     showScreen('lobby');
   });
 };
@@ -179,8 +306,10 @@ $('#in-import').onchange = async (e) => {
         id: uid(),
         name: String(x.name || '불러온 사전').slice(0, 30),
         grammar: (Array.isArray(x.grammar) ? x.grammar : []).map((g) => ({ s: String(g.s || ''), m: String(g.m || '') })),
-        words: (Array.isArray(x.words) ? x.words : []).map((w) => ({ w: String(w.w || ''), m: String(w.m || ''), answers: Array.isArray(w.answers) ? w.answers.map(v => String(v)) : [] }))
+        words: (Array.isArray(x.words) ? x.words : []).map((w) => ({ w: String(w.w || ''), m: String(w.m || ''), answers: Array.isArray(w.answers) ? w.answers.map(v => String(v)) : [] })),
+        glyphs: x.glyphs
       });
+      migrateDict(dicts[dicts.length - 1]);
       n++;
     }
     saveDicts();
@@ -236,14 +365,24 @@ function renderEditor() {
       <button id="btn-g-add" class="btn small" style="margin-top:8px">+ 기본문법 추가</button>
       <div class="draw-grammar">
         <h4>✏️ 직접 그려서 기본문법 만들기</h4>
-        <p class="hint">검은색으로 그린 모양을 점자 블록 문자로 변환해 기본문법에 추가해요. 작은 격자라 단순한 모양을 권장해요.</p>
-        <canvas id="grammar-canvas" width="240" height="240" aria-label="기본문법 그리기"></canvas>
-        <div class="row">
-          <button id="btn-draw-clear" class="btn small" type="button">지우기</button>
-          <input id="draw-grammar-meaning" placeholder="그림 문법의 뜻" maxlength="40">
-          <button id="btn-draw-add" class="btn small primary" type="button">그림을 기본문법으로 추가</button>
+        <p class="hint">그린 모양이 그대로 하나의 "그림 문자"가 돼요. 단어에 넣을 땐 아래 단어 칸 위의 조각을 누르면 돼요.</p>
+        <div class="draw-wrap">
+          <canvas id="grammar-canvas" width="256" height="256" aria-label="기본문법 그리기"></canvas>
+          <div class="draw-tools">
+            <label class="draw-size">펜 굵기 <input id="draw-size" type="range" min="4" max="32" value="14"></label>
+            <div class="row">
+              <button id="btn-draw-pen" class="btn small on" type="button">✏️ 펜</button>
+              <button id="btn-draw-eraser" class="btn small" type="button">🧽 지우개</button>
+            </div>
+            <div class="row">
+              <button id="btn-draw-undo" class="btn small" type="button">↶ 되돌리기</button>
+              <button id="btn-draw-clear" class="btn small" type="button">전체 지우기</button>
+            </div>
+            <input id="draw-grammar-meaning" placeholder="그림 문자의 뜻 (예: 불)" maxlength="40">
+            <button id="btn-draw-add" class="btn small primary" type="button">그림을 기본문법으로 추가</button>
+            <small id="draw-status" class="muted">네모 안에 원하는 문자를 그려 주세요.</small>
+          </div>
         </div>
-        <small id="draw-status" class="muted">검은색 펜으로 원하는 문자를 그려 주세요.</small>
       </div>
     </div>
     <div class="ed-section">
@@ -264,44 +403,7 @@ function renderEditor() {
   nameIn.oninput = () => { draft.name = nameIn.value; };
   $('#btn-g-add').onclick = () => { draft.grammar.push({ s: '', m: '' }); renderGrammarRows(); const ins = $('#g-rows').querySelectorAll('input'); ins[ins.length - 2]?.focus(); };
   $('#btn-w-add').onclick = () => { draft.words.push({ w: '', m: '' }); renderWordRows(); const ins = $('#w-rows').querySelectorAll('.w-word'); ins[ins.length - 1]?.focus(); };
-  // 8×16 픽셀을 Braille 문자 4×4개로 압축해, 검은 모양만 기본문법 문자열로 저장
-  const drawCanvas = $('#grammar-canvas');
-  const drawCtx = drawCanvas.getContext('2d');
-  drawCtx.fillStyle = '#fff'; drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
-  drawCtx.strokeStyle = '#000'; drawCtx.lineWidth = 18; drawCtx.lineCap = 'round'; drawCtx.lineJoin = 'round';
-  let drawing = false;
-  const drawPoint = (e) => {
-    const r = drawCanvas.getBoundingClientRect();
-    return { x: (e.clientX-r.left)*drawCanvas.width/r.width, y: (e.clientY-r.top)*drawCanvas.height/r.height };
-  };
-  drawCanvas.onpointerdown = (e) => { drawing = true; drawCanvas.setPointerCapture(e.pointerId); const p = drawPoint(e); drawCtx.beginPath(); drawCtx.moveTo(p.x,p.y); drawCtx.lineTo(p.x+0.1,p.y+0.1); drawCtx.stroke(); };
-  drawCanvas.onpointermove = (e) => { if (!drawing) return; const p = drawPoint(e); drawCtx.lineTo(p.x,p.y); drawCtx.stroke(); };
-  drawCanvas.onpointerup = drawCanvas.onpointercancel = () => { drawing = false; };
-  $('#btn-draw-clear').onclick = () => { drawCtx.fillStyle='#fff'; drawCtx.fillRect(0,0,240,240); $('#draw-status').textContent='그림을 지웠어요.'; };
-  $('#btn-draw-add').onclick = () => {
-    const imageData = drawCtx.getImageData(0, 0, 240, 240).data;
-    const pixels = Array.from({length:16}, (_,y) => Array.from({length:8}, (_,x) => {
-      let dark = 0;
-      for (let sy=0; sy<3; sy++) for (let sx=0; sx<3; sx++) {
-        const px = Math.min(239, Math.floor((x+(sx+0.5)/3)*240/8));
-        const py = Math.min(239, Math.floor((y+(sy+0.5)/3)*240/16));
-        if (imageData[(py*240+px)*4] < 128) dark++;
-      }
-      return dark >= 2;
-    }));
-    const bits = [[1,4],[2,5],[3,6],[7,8]];
-    let encoded = '';
-    for (let by=0; by<4; by++) for (let bx=0; bx<4; bx++) {
-      let mask=0;
-      for (let ry=0; ry<4; ry++) for (let cx=0; cx<2; cx++) if (pixels[by*4+ry][bx*2+cx]) mask |= 1 << (bits[ry][cx]-1);
-      encoded += String.fromCodePoint(0x2800 + mask);
-    }
-    if (encoded.replace(/\u2800/g,'').length === 0) { $('#draw-status').textContent='먼저 검은색으로 모양을 그려 주세요.'; return; }
-    if (grammarStrs().includes(encoded)) { $('#draw-status').textContent='같은 그림 문법이 이미 있어요.'; return; }
-    draft.grammar.push({s:encoded,m:$('#draw-grammar-meaning').value.trim()});
-    renderGrammarRows();
-    $('#draw-status').textContent='그림 문법을 기본문법에 추가했어요.';
-  };
+  setupDrawing();
 
   $('#btn-save').onclick = saveDraft;
   $('#btn-export').onclick = exportDraft;
@@ -316,6 +418,95 @@ function renderEditor() {
   };
   renderGrammarRows();
   renderWordRows();
+}
+
+// ----- 그림 문자 그리기 -----
+function setupDrawing() {
+  const cv = $('#grammar-canvas');
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const status = (t) => { $('#draw-status').textContent = t; };
+  let mode = 'pen';
+  let drawing = false;
+  let last = null;
+  const undo = [];
+  const pt = (e) => {
+    const r = cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height };
+  };
+  const setStyle = () => {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Number($('#draw-size').value);
+    ctx.strokeStyle = '#000';
+    ctx.fillStyle = '#000';
+    ctx.globalCompositeOperation = mode === 'eraser' ? 'destination-out' : 'source-over';
+  };
+  cv.onpointerdown = (e) => {
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    undo.push(ctx.getImageData(0, 0, cv.width, cv.height));
+    if (undo.length > 30) undo.shift();
+    drawing = true;
+    setStyle();
+    last = pt(e);
+    ctx.beginPath();
+    ctx.arc(last.x, last.y, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  cv.onpointermove = (e) => {
+    if (!drawing) return;
+    const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of events) {
+      const p = pt(ev);
+      const mid = { x: (last.x + p.x) / 2, y: (last.y + p.y) / 2 };
+      ctx.beginPath();
+      ctx.moveTo(last.mx ?? last.x, last.my ?? last.y);
+      ctx.quadraticCurveTo(last.x, last.y, mid.x, mid.y);
+      ctx.stroke();
+      last = { x: p.x, y: p.y, mx: mid.x, my: mid.y };
+    }
+  };
+  cv.onpointerup = cv.onpointercancel = () => { drawing = false; };
+  $('#btn-draw-pen').onclick = () => { mode = 'pen'; $('#btn-draw-pen').classList.add('on'); $('#btn-draw-eraser').classList.remove('on'); };
+  $('#btn-draw-eraser').onclick = () => { mode = 'eraser'; $('#btn-draw-eraser').classList.add('on'); $('#btn-draw-pen').classList.remove('on'); };
+  $('#btn-draw-undo').onclick = () => { const img = undo.pop(); if (img) ctx.putImageData(img, 0, 0); };
+  $('#btn-draw-clear').onclick = () => { undo.push(ctx.getImageData(0, 0, cv.width, cv.height)); ctx.clearRect(0, 0, cv.width, cv.height); status('그림을 지웠어요.'); };
+  $('#btn-draw-add').onclick = () => {
+    const { data, width, height } = ctx.getImageData(0, 0, cv.width, cv.height);
+    let minX = width, minY = height, maxX = -1, maxY = -1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX < 0) { status('먼저 네모 안에 모양을 그려 주세요.'); return; }
+    // 그린 부분만 잘라서 가운데 정렬한 96×96 이미지로 저장
+    const w = maxX - minX + 1, h = maxY - minY + 1;
+    const side = Math.max(w, h) * 1.18;
+    const out = document.createElement('canvas');
+    out.width = out.height = 96;
+    const o = out.getContext('2d');
+    o.imageSmoothingQuality = 'high';
+    const scale = 96 / side;
+    o.drawImage(cv, minX, minY, w, h, (96 - w * scale) / 2, (96 - h * scale) / 2, w * scale, h * scale);
+    const url = out.toDataURL('image/png');
+    draft.glyphs = draft.glyphs || {};
+    if (Object.values(draft.glyphs).includes(url)) { status('똑같은 그림 문자가 이미 있어요.'); return; }
+    const ch = nextGlyphChar(draft);
+    if (!ch) { status('그림 문자를 더 만들 수 없어요.'); return; }
+    draft.glyphs[ch] = url;
+    // 비어 있는 기본문법 줄이 있으면 그 자리에 넣기
+    const empty = draft.grammar.find((g) => !g.s.trim());
+    const meaning = $('#draw-grammar-meaning').value.trim();
+    if (empty) { empty.s = ch; empty.m = empty.m || meaning; } else draft.grammar.push({ s: ch, m: meaning });
+    $('#draw-grammar-meaning').value = '';
+    undo.length = 0;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    renderGrammarRows();
+    refreshWordInfos();
+    status('그림 문자를 기본문법에 추가했어요. 저장을 눌러야 사전에 남아요.');
+  };
 }
 
 function updateCounts() {
@@ -334,7 +525,7 @@ function renderChips() {
     if (!g.s.trim()) continue;
     const c = document.createElement('span');
     c.className = 'chip';
-    c.innerHTML = `${esc(g.s.trim())}<small>${esc(g.m)}</small>`;
+    c.innerHTML = `${glyphHtml(g.s.trim(), draft.glyphs)}<small>${esc(g.m)}</small>`;
     c.onmousedown = (e) => e.preventDefault();
     c.onclick = () => {
       const inp = lastWordInput && document.body.contains(lastWordInput) ? lastWordInput : $('#w-rows .w-word');
@@ -354,10 +545,16 @@ function renderGrammarRows() {
   draft.grammar.forEach((g, i) => {
     const row = document.createElement('div');
     row.className = 'g-row';
-    const s = document.createElement('input');
-    s.placeholder = '문자열 (예: 라)';
-    s.maxLength = L.MAX_GRAMMAR_LEN;
-    s.value = g.s;
+    const drawn = !!(draft.glyphs && draft.glyphs[g.s]);
+    const s = document.createElement(drawn ? 'div' : 'input');
+    if (drawn) {
+      s.className = 'g-drawn';
+      s.innerHTML = `${glyphHtml(g.s, draft.glyphs)}<small>그림 문자</small>`;
+    } else {
+      s.placeholder = '문자열 (예: 라)';
+      s.maxLength = L.MAX_GRAMMAR_LEN;
+      s.value = g.s;
+    }
     const m = document.createElement('input');
     m.placeholder = '간단한 뜻 (예: 빛)';
     m.maxLength = 40;
@@ -377,13 +574,15 @@ function renderGrammarRows() {
 
 function wordInfo(w) {
   w = w.trim();
-  if (!w) return { cls: '', text: '' };
+  if (!w) return { cls: '', html: '' };
   const len = L.chars(w).length;
-  if (len > L.MAX_WORD_LEN) return { cls: 'bad', text: `✗ ${len}/${L.MAX_WORD_LEN}자 — 너무 길어요` };
+  const hasGlyph = L.chars(w).some((ch) => draft.glyphs && draft.glyphs[ch]);
+  const preview = hasGlyph ? `<span class="w-preview">${glyphHtml(w, draft.glyphs)}</span> ` : '';
+  if (len > L.MAX_WORD_LEN) return { cls: 'bad', html: `${preview}✗ ${len}/${L.MAX_WORD_LEN}자 — 너무 길어요` };
   const seg = L.segment(w.replace(/\s+/g, ''), grammarStrs());
-  if (!seg) return { cls: 'bad', text: `✗ 기본문법만으로 만들 수 없어요 (${len}/${L.MAX_WORD_LEN}자)` };
+  if (!seg) return { cls: 'bad', html: `${preview}✗ 기본문법만으로 만들 수 없어요 (${len}/${L.MAX_WORD_LEN}자)` };
   const map = new Map(draft.grammar.map((g) => [g.s.trim(), g.m]));
-  return { cls: 'ok', text: `✓ ${seg.map((p) => `${p}(${map.get(p) || '?'})`).join(' + ')} · ${len}/${L.MAX_WORD_LEN}자` };
+  return { cls: 'ok', html: `${preview}✓ ${seg.map((p) => `${glyphHtml(p, draft.glyphs)}(${esc(map.get(p) || '?')})`).join(' + ')} · ${len}/${L.MAX_WORD_LEN}자` };
 }
 
 function refreshWordInfos() {
@@ -391,7 +590,7 @@ function refreshWordInfos() {
     const info = row.querySelector('.w-info');
     const r = wordInfo(draft.words[i] ? draft.words[i].w : '');
     info.className = 'w-info ' + r.cls;
-    info.textContent = r.text;
+    info.innerHTML = r.html;
   });
 }
 
@@ -421,7 +620,7 @@ function renderWordRows() {
     const info = document.createElement('div');
     info.className = 'w-info';
     wi.onfocus = () => { lastWordInput = wi; };
-    wi.oninput = () => { w.w = wi.value; const r = wordInfo(w.w); info.className = 'w-info ' + r.cls; info.textContent = r.text; updateCounts(); };
+    wi.oninput = () => { w.w = wi.value; const r = wordInfo(w.w); info.className = 'w-info ' + r.cls; info.innerHTML = r.html; updateCounts(); };
     mi.oninput = () => { w.m = mi.value; };
     x.onclick = () => { draft.words.splice(i, 1); renderWordRows(); };
     row.append(wi, mi, ai, x, info);
@@ -434,6 +633,8 @@ function renderWordRows() {
 function saveDraft() {
   draft.name = draft.name.trim() || '이름 없는 사전';
   draft.grammar = draft.grammar.map((g) => ({ s: g.s.trim(), m: g.m.trim() }));
+  const usedChars = new Set(Array.from(draft.grammar.map((g) => g.s).join('')));
+  draft.glyphs = Object.fromEntries(Object.entries(draft.glyphs || {}).filter(([k]) => usedChars.has(k)));
   draft.words = draft.words.map((w) => ({ w: w.w.trim(), m: w.m.trim(), answers: Array.isArray(w.answers) ? w.answers.map(v => String(v).trim()).filter(Boolean) : [] }));
   const idx = dicts.findIndex((x) => x.id === editId);
   if (idx < 0) return;
@@ -454,7 +655,7 @@ function saveDraft() {
 }
 
 function exportDraft() {
-  const data = { name: draft.name, grammar: draft.grammar, words: draft.words };
+  const data = { name: draft.name, grammar: draft.grammar, words: draft.words, glyphs: draft.glyphs || {} };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -467,7 +668,7 @@ function exportDraft() {
 $('#lobby-code').onclick = () => {
   navigator.clipboard?.writeText(S.room.code).then(() => toast('방 코드를 복사했어요.'), () => {});
 };
-$('#btn-leave').onclick = () => { socket.emit('leaveRoom'); S.room = null; stage?.setPlayers([], null); showScreen('home'); };
+$('#btn-leave').onclick = () => { socket.emit('leaveRoom'); S.room = null; S.musicKey = null; previewing = false; syncMusic(); stage?.setPlayers([], null); showScreen('home'); };
 $('#btn-lobby-dicts').onclick = () => { showScreen('dicts'); renderDictList(); };
 $('#btn-start').onclick =() => socket.emit('startGame', (res) => { if (!res.ok) $('#lobby-status').textContent = res.error; });
 document.querySelectorAll('#lobby-options [data-opt]').forEach((el) => {
@@ -498,10 +699,69 @@ function renderLobby() {
     el.disabled = !isHost;
   });
   $('#opt-host-note').textContent = isHost ? '' : '(방장만 바꿀 수 있어요)';
+  // 배경음악
+  $('#music-current').textContent = musicLabel(r.music);
+  $('#music-controls').classList.toggle('hidden', !isHost);
+  $('#music-host-note').textContent = isHost ? '' : '(방장이 정해요)';
+  const mv = $('#in-music-vol');
+  if (document.activeElement !== mv) mv.value = r.options.musicVolume ?? 70;
+  mv.disabled = !isHost;
+  $('#music-vol-val').textContent = mv.value + '%';
   const btn = $('#btn-start');
   btn.disabled = !isHost;
   btn.textContent = isHost ? '게임 시작' : '방장이 시작하기를 기다리는 중…';
 }
+
+// ================= 대기실 배경음악 설정 (방장) =================
+$('#btn-music-default').onclick = () => socket.emit('clearMusic', () => { $('#music-progress').textContent = '기본 뽕짝으로 정했어요.'; });
+$('#btn-music-yt').onclick = () => {
+  const url = $('#in-music-yt').value.trim();
+  const videoId = parseYouTubeId(url);
+  if (!videoId) { $('#music-progress').textContent = '유튜브 링크를 확인해 주세요.'; return; }
+  socket.emit('setMusicYoutube', { url, videoId }, (res) => {
+    $('#music-progress').textContent = res.ok ? '유튜브 음악으로 정했어요. ▶ 미리 듣기로 확인해 보세요.' : res.error;
+    if (res.ok) $('#in-music-yt').value = '';
+  });
+};
+$('#in-music-yt').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-music-yt').click(); });
+$('#in-music-file').onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file || !S.room) return;
+  const prog = $('#music-progress');
+  if (file.size > 15 * 1024 * 1024) { prog.textContent = '파일이 너무 커요. 15MB 이하로 올려 주세요.'; return; }
+  if (!/\.(mp3|mp4|m4a)$/i.test(file.name)) { prog.textContent = 'mp3 또는 mp4 파일만 올릴 수 있어요.'; return; }
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `/api/music/${encodeURIComponent(S.room.code)}`);
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.setRequestHeader('x-host-key', S.hostKey || '');
+  xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name));
+  xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) prog.textContent = `올리는 중… ${Math.round((ev.loaded / ev.total) * 100)}%`; };
+  xhr.onload = () => {
+    let res = {};
+    try { res = JSON.parse(xhr.responseText); } catch { /* 무시 */ }
+    prog.textContent = res.ok ? `"${file.name}"을(를) 배경음악으로 정했어요.` : (res.error || '올리지 못했어요.');
+  };
+  xhr.onerror = () => { prog.textContent = '올리지 못했어요. 인터넷 연결을 확인해 주세요.'; };
+  prog.textContent = '올리는 중… 0%';
+  xhr.send(file);
+};
+$('#in-music-vol').oninput = (e) => {
+  $('#music-vol-val').textContent = e.target.value + '%';
+  if (previewing) music.setHostVolume(Number(e.target.value) / 100);
+};
+$('#in-music-vol').onchange = (e) => socket.emit('setOptions', { musicVolume: Number(e.target.value) });
+$('#btn-music-preview').onclick = () => {
+  if (!S.room) return;
+  unlockAudio();
+  if (previewing) { previewing = false; syncMusic(); return; }
+  previewing = true;
+  updatePreviewBtn();
+  music.setHostVolume(Number($('#in-music-vol').value) / 100);
+  playRoomMusic(S.room.music);
+  $('#now-playing').textContent = `미리 듣는 중: ${musicLabel(S.room.music)}`;
+};
+socket.on('hostKey', (k) => { S.hostKey = k; toast('👑 이제 내가 방장이에요!'); });
 
 // ================= 사전 고르기 =================
 let selectTimer = null;
@@ -565,7 +825,7 @@ function renderSelect() {
 function submitSelect() {
   if (selectSubmitted) return;
   selectSubmitted = true;
-  const payload = dicts.filter((d) => chosen.has(d.id)).map((d) => ({ name: d.name, grammar: d.grammar, words: d.words }));
+  const payload = dicts.filter((d) => chosen.has(d.id)).map((d) => ({ name: d.name, grammar: d.grammar, words: d.words, glyphs: d.glyphs || {} }));
   $('#btn-select-submit').disabled = true;
   renderSelect();
   socket.emit('submitDicts', payload, (res) => {
@@ -600,9 +860,9 @@ function renderWord() {
   if (!g || !g.word) { el.textContent = ''; return; }
   const n = Array.from(g.word).length;
   el.style.fontSize = n <= 8 ? '' : n <= 16 ? 'clamp(22px, 3vw, 38px)' : 'clamp(16px, 2.1vw, 26px)';
-  if (g.scrambled) { el.textContent = g.scrambled; el.classList.add('scrambled'); return; }
+  if (g.scrambled) { el.innerHTML = glyphHtml(g.scrambled, g.glyphs); el.classList.add('scrambled'); return; }
   el.classList.remove('scrambled');
-  el.textContent = g.revealed.map((c) => c || '□').join('');
+  el.innerHTML = g.revealed.map((c) => (c ? glyphHtml(c, g.glyphs) : '□')).join('');
 }
 
 function setAnswerEnabled(on) {
@@ -647,7 +907,7 @@ $('#btn-grammar').onclick = () => {
     for (const g of res.grammar) {
       const d = document.createElement('div');
       d.className = 'gp-item';
-      d.innerHTML = `<b>${esc(g.s)}</b><span>${esc(g.m)}</span>`;
+      d.innerHTML = `<b>${glyphHtml(g.s, res.glyphs)}</b><span>${esc(g.m)}</span>`;
       body.appendChild(d);
     }
   });
@@ -747,8 +1007,8 @@ function showResult(html, fail) {
   clearTimeout(resultTimer);
   resultTimer = setTimeout(() => card.classList.add('hidden'), 4200);
 }
-function piecesHtml(pieces) {
-  return `<div class="rc-pieces">${pieces.map((p) => `<span><b>${esc(p.s)}</b> ${esc(p.m)}</span>`).join('<span>+</span>')}</div>`;
+function piecesHtml(pieces, glyphs) {
+  return `<div class="rc-pieces">${pieces.map((p) => `<span><b>${glyphHtml(p.s, glyphs)}</b> ${esc(p.m)}</span>`).join('<span>+</span>')}</div>`;
 }
 
 // ================= 서버 이벤트 =================
@@ -760,6 +1020,14 @@ socket.on('roomState', (st) => {
   renderLobby();
   renderScoreboard();
   $('#items-box').classList.toggle('hidden', !st.options.itemMode || st.state === 'lobby');
+  // 미리 듣는 중에 방장이 곡을 바꾸면 바뀐 곡으로
+  const key = JSON.stringify([st.state, st.music, st.options.musicVolume]);
+  if (key !== S.musicKey) {
+    const musicChanged = S.musicKey && JSON.parse(S.musicKey)[1] && JSON.stringify(JSON.parse(S.musicKey)[1]) !== JSON.stringify(st.music);
+    S.musicKey = key;
+    if (previewing && musicChanged && st.state === 'lobby') { music.setHostVolume((st.options.musicVolume ?? 70) / 100); playRoomMusic(st.music); }
+    else syncMusic();
+  }
 });
 
 socket.on('log', ({ text, kind }) => addLog(text, kind));
@@ -798,6 +1066,7 @@ socket.on('wordReveal', (w) => {
   const g = S.game;
   if (!g) return;
   g.word = w.word;
+  g.glyphs = sanitizeGlyphs(w.glyphs);
   g.revealed = Array.from(w.word).map(() => '');
   g.scrambled = null;
   g.failed = new Set();
@@ -814,6 +1083,7 @@ socket.on('wordReveal', (w) => {
   renderWord();
   renderScoreboard();
   stage?.setTurn(null);
+  stage?.setGlyphImages(g.glyphs);
   stage?.setGlyphs(w.chars);
   if (stage) {
     stage.spinWord(w.word, w.chars, w.per, (i, ch) => { g.revealed[i] = ch; renderWord(); sfx.tick(); });
@@ -892,19 +1162,22 @@ socket.on('wordResult', (r) => {
   if (r.success) {
     const p = playerById(r.playerId);
     tb.textContent = `🎉 ${r.playerName} 정답!`;
+    const gl = sanitizeGlyphs(r.glyphs);
     showResult(`<h2>🎉 ${esc(r.playerName)} 정답! +${r.points}${r.doubled ? ' (2배!)' : ''}</h2>
       <div class="muted">적은 답: “${esc(r.answer)}”</div>
-      <div class="rc-word">${esc(r.word)}</div>
-      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces)}`, false);
-    addLog(`🎉 ${r.playerName} 정답! “${r.answer}” → +${r.points}`, 'good');
+      <div class="rc-score">🔤 ${r.matchLen}글자 일치 ${r.letterPts}점 + ⏱ 남은 시간 ${r.timePts}점${r.doubled ? ' → ✨2배' : ''}</div>
+      <div class="rc-word">${glyphHtml(r.word, gl)}</div>
+      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`, false);
+    addLog(`🎉 ${r.playerName} 정답! “${r.answer}” (${r.matchLen}글자 일치) → +${r.points}`, 'good');
     stage?.burst(p ? [p.color, '#ffd34d', '#ffffff'] : null);
     stage?.jump(r.playerId);
     sfx.correct();
   } else {
     tb.textContent = '😵 아무도 못 맞췄어요';
+    const gl = sanitizeGlyphs(r.glyphs);
     showResult(`<h2>😵 아무도 못 맞췄어요</h2>
-      <div class="rc-word">${esc(r.word)}</div>
-      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces)}`, true);
+      <div class="rc-word">${glyphHtml(r.word, gl)}</div>
+      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`, true);
     addLog(`😵 정답은 “${r.meaning}”`, 'warn');
     sfx.timeout();
   }
@@ -931,14 +1204,31 @@ socket.on('gameEnd', ({ ranking }) => {
   sfx.end();
 });
 $('#btn-end-lobby').onclick = () => socket.emit('backToLobby');
-$('#btn-end-leave').onclick = () => {
+function leaveToHome() {
+  S.musicKey = null;
+  previewing = false;
   $('#modal-end').classList.add('hidden');
+  $('#modal-select').classList.add('hidden');
+  $('#grammar-panel').classList.add('hidden');
+  $('#result-card').classList.add('hidden');
+  clearInterval(selectTimer);
   socket.emit('leaveRoom');
   S.room = null;
   S.game = null;
+  S.items = [];
+  S.hostKey = null;
+  syncMusic();
+  setAnswerEnabled(false);
+  stage?.setTurn(null);
   stage?.setPlayers([], null);
   stage?.clearReels();
   showScreen('home');
+}
+$('#btn-end-leave').onclick = leaveToHome;
+$('#btn-exit').onclick = () => {
+  const playing = S.room && (S.room.state === 'playing' || S.room.state === 'select');
+  if (playing && !confirm('게임에서 나갈까요? 지금까지 얻은 점수는 사라져요.')) return;
+  leaveToHome();
 };
 socket.on('backToLobby', () => {
   $('#modal-end').classList.add('hidden');
@@ -974,12 +1264,15 @@ socket.on('effect', (e) => {
   if (e.type === 'ink') { splashInk(e.ms); toast('🦑 잉크 폭탄을 맞았어요!'); }
   if (e.type === 'seal') { $('#grammar-panel').classList.add('hidden'); toast('🔒 문법 봉인! 이번 제시어는 기본문법을 조회할 수 없어요'); }
   if (e.type === 'scramble' && g) { g.scrambled = e.word; renderWord(); toast('🌀 글자가 뒤섞였어요!'); }
-  if (e.type === 'hint') toast(`📜 힌트: ${e.pieces.join(' · ')}`, 6000);
+  if (e.type === 'hint') toast(`📜 힌트: ${e.pieces.map((p) => glyphHtml(p, g && g.glyphs)).join(' · ')}`, 6000, true);
 });
 
 socket.on('disconnect', () => {
   if (S.room) toast('서버와 연결이 끊겼어요. 다시 입장해 주세요.', 4000);
   S.room = null;
+  S.musicKey = null;
+  previewing = false;
+  syncMusic();
   S.game = null;
   clearInterval(selectTimer);
   $('#modal-select').classList.add('hidden');

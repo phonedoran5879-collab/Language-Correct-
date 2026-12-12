@@ -90,6 +90,28 @@
         </div>
       </div>
     </div>
+    <div class="music-box">
+      <h3>🎵 배경음악 <span id="music-host-note" class="muted"></span></h3>
+      <div id="music-current" class="music-current"></div>
+      <div id="music-controls" class="music-controls">
+        <div class="row wrap">
+          <button id="btn-music-default" class="btn small" type="button">🪗 기본 뽕짝</button>
+          <label class="btn small">📁 mp3 · mp4 올리기<input id="in-music-file" type="file" accept=".mp3,.mp4,.m4a,audio/mpeg,audio/mp4,video/mp4" hidden></label>
+        </div>
+        <div class="row">
+          <input id="in-music-yt" placeholder="유튜브 링크 붙여넣기 (youtube.com/watch?v=… / youtu.be/…)" autocomplete="off">
+          <button id="btn-music-yt" class="btn small" type="button">적용</button>
+        </div>
+        <div id="music-progress" class="muted"></div>
+      </div>
+      <div class="row music-vol">
+        <span>방 음악 볼륨</span>
+        <input id="in-music-vol" type="range" min="0" max="100">
+        <span id="music-vol-val" class="vol-val"></span>
+        <button id="btn-music-preview" class="btn small ghost" type="button">▶ 미리 듣기</button>
+      </div>
+      <p class="muted tiny">게임이 시작되면 모두에게 이 음악이 반복해서 나와요. 각자 들리는 크기는 오른쪽 위 🔊에서 따로 조절할 수 있어요.</p>
+    </div>
     <button id="btn-start" class="btn primary big">게임 시작</button>
     <p id="lobby-status" class="status"></p>
   </section>
@@ -104,7 +126,10 @@
       <div id="timer"><div id="timer-fill"></div><span id="timer-text"></span></div>
     </div>
 
-    <button id="btn-grammar" class="btn grammar-btn">📖 기본문법 조회</button>
+    <div id="hud-actions">
+      <button id="btn-grammar" class="btn">📖 기본문법 조회</button>
+      <button id="btn-exit" class="btn exit-btn" title="방에서 나가기">🚪 나가기</button>
+    </div>
     <div id="grammar-panel" class="grammar-panel hidden">
       <div class="gp-head"><b id="gp-title">기본문법</b><button id="gp-close" class="x">✕</button></div>
       <div id="gp-body" class="gp-body"></div>
@@ -156,6 +181,14 @@
       </div>
       <p id="end-note" class="muted"></p>
     </div>
+  </div>
+
+  <!-- 내 소리 설정 -->
+  <button id="btn-sound" class="sound-btn" title="소리 설정">🔊</button>
+  <div id="sound-panel" class="sound-panel panel hidden">
+    <div class="sp-row"><span>🎵 배경음악</span><input id="vol-music" type="range" min="0" max="100"><span id="vol-music-val" class="vol-val"></span></div>
+    <div class="sp-row"><span>🔔 효과음</span><input id="vol-sfx" type="range" min="0" max="100"><span id="vol-sfx-val" class="vol-val"></span></div>
+    <div id="now-playing" class="now-playing muted"></div>
   </div>
 
   <div id="ink-layer"></div>

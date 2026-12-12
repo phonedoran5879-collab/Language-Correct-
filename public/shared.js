@@ -14,7 +14,7 @@
   const ENDINGS = [
     '었습니다', '았습니다', '였습니다', '입니다', '합니다', '습니다', '했다', '한다', '하다',
     '하는', '하고', '하게', '하여', '해서', '이다', '이며', '이고', '에서', '으로', '에게',
-    '까지', '부터', '처럼', '보다', '이랑', '다', '를', '을', '이', '가', '은', '는', '의',
+    '까지', '부터', '처럼', '보다', '이랑', '다', '를', '을', '가', '은', '는', '의',
     '에', '로', '와', '과', '도', '만', '랑', '요', '고', '며'
   ].sort((a, b) => b.length - a.length);
   const ENDING_SET = new Set(ENDINGS);
@@ -57,6 +57,23 @@
   }
 
   /** 사전 정리·검증. usable: 게임에 쓸 수 있는지 (문제 있는 단어는 빠짐) */
+  // 그림으로 만든 문자: 유니코드 사용자 정의 영역(U+E000~U+F8FF)의 한 글자 + PNG 이미지
+  const GLYPH_START = 0xE000;
+  const GLYPH_END = 0xF8FF;
+  const GLYPH_MAX_BYTES = 40000;
+  const PNG_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+  const isGlyph = (ch) => { const c = ch.codePointAt(0); return c >= GLYPH_START && c <= GLYPH_END && ch.length === 1; };
+  function cleanGlyphs(raw, usedChars) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof k !== 'string' || !isGlyph(k) || !usedChars.has(k)) continue;
+      if (typeof v !== 'string' || v.length > GLYPH_MAX_BYTES || !PNG_RE.test(v)) continue;
+      out[k] = v;
+    }
+    return out;
+  }
+
   function cleanDictionary(raw, limit) {
     const errors = [];
     if (!raw || typeof raw !== 'object') return { ok: false, usable: false, errors: ['사전 형식이 잘못됐어요'], dict: { name: '', grammar: [], words: [] } };
@@ -96,8 +113,10 @@
     }
     if (!words.length) errors.push('쓸 수 있는 단어가 없어요');
 
+    const used = new Set(chars(grammar.map((g) => g.s).join('')).filter(isGlyph));
+    const glyphs = cleanGlyphs(raw.glyphs, used);
     const usable = !!name && grammar.length > 0 && grammar.length <= limit && words.length > 0;
-    return { ok: errors.length === 0, usable, errors, dict: { name, grammar, words } };
+    return { ok: errors.length === 0, usable, errors, dict: { name, grammar, words, glyphs } };
   }
 
   function tokens(text) {
@@ -131,33 +150,69 @@
       .filter((t) => chars(t).length >= 2);
   }
 
-  function shareTwo(a, b) {
-    const ca = chars(a);
-    for (let i = 0; i + 1 < ca.length; i++) {
-      if (b.includes(ca[i] + ca[i + 1])) return true;
+  /** 두 문자열에서 연속으로 같은 글자가 가장 길게 이어지는 길이 */
+  function longestCommon(a, b) {
+    const ca = chars(a), cb = chars(b);
+    let best = 0;
+    const prev = new Array(cb.length + 1).fill(0);
+    for (let i = 1; i <= ca.length; i++) {
+      let diag = 0;
+      for (let j = 1; j <= cb.length; j++) {
+        const tmp = prev[j];
+        prev[j] = ca[i - 1] === cb[j - 1] ? diag + 1 : 0;
+        if (prev[j] > best) best = prev[j];
+        diag = tmp;
+      }
     }
-    return false;
+    return best;
   }
 
-  /** 정답 판정: 본래 뜻의 키워드와 (어미 제외) 연속 2글자 이상 일치하면 정답 */
-  function judge(answer, meaning) {
-    const ans = keywords(answer);
-    const meanings = Array.isArray(meaning) ? meaning : [meaning];
+  /** 정답에 필요한 최소 일치 글자 수: 어미를 뗀 키워드가 4글자 이상이면 3글자, 아니면 2글자 */
+  const needFor = (key) => (chars(key).length >= 4 ? 3 : 2);
+
+  /**
+   * 정답 판정 (자세히)
+   * 본래 뜻(또는 추가 정답)의 키워드와 어미·조사를 뗀 답이 연속으로 겹치는 길이를 재서
+   * 필요한 글자 수 이상이면 정답. 가장 길게 겹친 글자 수(len)를 함께 돌려줌.
+   */
+  function judgeDetail(answer, meaning) {
+    // 답은 어미를 뗀 형태와 그대로의 형태를 둘 다 비교 (본래 뜻 쪽은 이미 어미가 빠져 있어 어미로 점수가 부풀지 않음)
+    const rawAns = tokens(answer).filter((t) => !ENDING_SET.has(t));
+    const ans = [...new Set([...keywords(answer), ...rawAns])];
+    const meanings = (Array.isArray(meaning) ? meaning : [meaning]).filter(Boolean);
     const keys = meanings.flatMap((v) => keywords(v));
     if (!keys.length) {
-      const compact = (s) => tokens(s).join('');
+      // 뜻이 너무 짧아 키워드가 없을 때(예: "가다"): 뜻 전체가 그대로 들어 있으면 정답
+      const compact = (x) => tokens(x).join('');
       const a = compact(answer);
-      return meanings.some((v) => {
+      for (const v of meanings) {
         const m = compact(v);
-        return m.length > 0 && a.includes(m);
-      });
+        if (m.length > 0 && a.includes(m)) return { ok: true, len: chars(m).length };
+      }
+      return { ok: false, len: 0 };
     }
-    for (const k of keys) for (const a of ans) if (shareTwo(k, a)) return true;
-    return false;
+    let best = 0;
+    for (const k of keys) {
+      const need = needFor(k);
+      for (const a of ans) {
+        const n = longestCommon(k, a);
+        if (n >= need && n > best) best = n;
+      }
+    }
+    return { ok: best > 0, len: best };
+  }
+  const judge = (answer, meaning) => judgeDetail(answer, meaning).ok;
+
+  /** 맞힌 글자 수에 따른 점수: 2글자 10점, 그 뒤로 한 글자 늘 때마다 +6, +7, +8 … 점점 더 많이 */
+  function letterPoints(n) {
+    let p = 10;
+    for (let k = 3; k <= n; k++) p += k + 3;
+    return p;
   }
 
   return {
     LIMIT_NORMAL, LIMIT_EXTENDED, MAX_WORD_LEN, MAX_GRAMMAR_LEN, MAX_WORDS,
-    ITEMS, segment, cleanDictionary, keywords, judge, chars
+    ITEMS, segment, cleanDictionary, keywords, judge, judgeDetail, letterPoints, longestCommon, chars,
+    isGlyph, GLYPH_START, GLYPH_END, PNG_RE
   };
 });

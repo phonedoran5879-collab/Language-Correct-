@@ -2,6 +2,7 @@
 const path = require('path');
 const http = require('http');
 const express = require('express');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const L = require('./public/shared.js');
 
@@ -11,6 +12,53 @@ const io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 3e6 })
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/health', (_req, res) => res.send('ok'));
+
+// ---------- 방장 배경음악 (mp3 / mp4 업로드) ----------
+const MAX_MUSIC_BYTES = 15 * 1024 * 1024;
+function detectMusic(buf) {
+  if (buf.length < 12) return null;
+  if (buf.slice(4, 8).toString('latin1') === 'ftyp') return 'video/mp4';           // mp4 / m4a
+  if (buf.slice(0, 3).toString('latin1') === 'ID3') return 'audio/mpeg';            // mp3 (태그 있음)
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return 'audio/mpeg';             // mp3 (태그 없음)
+  return null;
+}
+app.post('/api/music/:code', express.raw({ type: () => true, limit: MAX_MUSIC_BYTES }), (req, res) => {
+  const room = rooms.get(String(req.params.code || '').toUpperCase());
+  if (!room) return res.status(404).json({ ok: false, error: '방이 없어요.' });
+  if (!req.get('x-host-key') || req.get('x-host-key') !== room.hostKey) return res.status(403).json({ ok: false, error: '방장만 음악을 바꿀 수 있어요.' });
+  if (room.state !== 'lobby') return res.status(409).json({ ok: false, error: '게임 중에는 음악을 바꿀 수 없어요.' });
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ ok: false, error: '파일이 비어 있어요.' });
+  const mime = detectMusic(buf);
+  if (!mime) return res.status(415).json({ ok: false, error: 'mp3 또는 mp4 파일만 올릴 수 있어요.' });
+  let name = 'music';
+  try { name = decodeURIComponent(req.get('x-file-name') || 'music'); } catch { /* 무시 */ }
+  room.music = { kind: 'file', name: name.slice(0, 80), mime, buf, ver: Date.now().toString(36) };
+  broadcast(room);
+  res.json({ ok: true });
+});
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ ok: false, error: '파일이 너무 커요. (최대 15MB)' });
+  next(err);
+});
+app.get('/music/:code/:ver', (req, res) => {
+  const room = rooms.get(String(req.params.code || '').toUpperCase());
+  const m = room && room.music;
+  if (!m || m.kind !== 'file' || m.ver !== req.params.ver) return res.status(404).end();
+  const total = m.buf.length;
+  res.set({ 'Content-Type': m.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600' });
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.get('range') || '');
+  if (range) {
+    let start = range[1] === '' ? total - Number(range[2]) : Number(range[1]);
+    let end = range[1] !== '' && range[2] !== '' ? Number(range[2]) : total - 1;
+    start = Math.max(0, start);
+    end = Math.min(total - 1, end);
+    if (start > end) return res.status(416).set('Content-Range', `bytes */${total}`).end();
+    res.status(206).set({ 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': end - start + 1 });
+    return res.end(m.buf.subarray(start, end + 1));
+  }
+  res.set('Content-Length', total).end(m.buf);
+});
 const MAX_PLAYERS = 8;
 const SELECT_SECONDS = 45;
 const RESULT_MS = 4500;
@@ -25,7 +73,8 @@ const DEFAULT_OPTIONS = {
   timeStep: 1,      // 한 바퀴마다 줄어드는 시간(초)
   minTime: 5,       // 최소 제한 시간(초)
   wordCount: 10,    // 한 판의 제시어 수
-  skipOwn: true     // 자기 사전 단어가 나오면 자기 턴은 건너뜀
+  skipOwn: true,    // 자기 사전 단어가 나오면 자기 턴은 건너뜀
+  musicVolume: 70   // 방장이 정한 배경음악 볼륨 (0~100)
 };
 
 /** @type {Map<string, any>} */
@@ -53,10 +102,18 @@ function sanitizeOptions(o) {
     timeStep: c(o.timeStep, 0, 5, 1),
     minTime: c(o.minTime, 3, 30, 5),
     wordCount: c(o.wordCount, 1, 50, 10),
-    skipOwn: o.skipOwn !== false
+    skipOwn: o.skipOwn !== false,
+    musicVolume: c(o.musicVolume, 0, 100, 70)
   };
 }
 const mod = (i, n) => ((i % n) + n) % n;
+
+function musicInfo(room) {
+  const m = room.music;
+  if (!m) return { kind: 'default' };
+  if (m.kind === 'file') return { kind: 'file', name: m.name, url: `/music/${room.code}/${m.ver}`, size: m.buf.length };
+  return { kind: 'youtube', name: m.name, videoId: m.videoId };
+}
 
 function publicState(room) {
   return {
@@ -64,6 +121,7 @@ function publicState(room) {
     hostId: room.hostId,
     state: room.state,
     options: room.options,
+    music: musicInfo(room),
     players: room.players.map((p) => ({
       id: p.id, name: p.name, color: p.color, score: p.score,
       itemCount: p.items.length, shield: p.shield, double: p.double,
@@ -163,7 +221,8 @@ function nextWord(room) {
   const reelChars = [...new Set(L.chars(d.grammar.map((x) => x.s).join('')))];
   io.to(room.code).emit('wordReveal', {
     index: g.wordIndex + 1, total: g.total, word: w.w, chars: reelChars,
-    dictName: d.name, ownerName: d.ownerName, ownerId: d.ownerId, per, revealMs
+    dictName: d.name, ownerName: d.ownerName, ownerId: d.ownerId, per, revealMs,
+    glyphs: d.glyphs || {}
   });
   if (room.options.itemMode) for (const p of room.players) if (Math.random() < 0.35) giveItem(room, p);
   broadcast(room);
@@ -228,7 +287,8 @@ function wordFail(room) {
   g.wordIndex++;
   g.startPos = g.turnPos + g.dir;
   io.to(room.code).emit('wordResult', {
-    success: false, word: g.current.w, meaning: g.current.m, pieces: piecesWithMeaning(room)
+    success: false, word: g.current.w, meaning: g.current.m, pieces: piecesWithMeaning(room),
+    glyphs: g.dicts[g.current.di].glyphs || {}
   });
   broadcast(room);
   schedule(room, RESULT_MS, () => nextWord(room));
@@ -275,6 +335,7 @@ function leave(socket) {
   log(room, `${p.name} 님이 나갔어요.`);
   if (room.hostId === p.id) {
     room.hostId = room.players[0].id;
+    io.to(room.hostId).emit('hostKey', room.hostKey);
     log(room, `👑 ${room.players[0].name} 님이 새 방장이 됐어요.`);
   }
   if (room.state === 'select') {
@@ -309,12 +370,13 @@ io.on('connection', (socket) => {
     if (!name) return reply(cb, { ok: false, error: '닉네임을 입력해 주세요.' });
     leave(socket);
     const room = {
-      code: makeCode(), hostId: socket.id, players: [], options: { ...DEFAULT_OPTIONS },
+      code: makeCode(), hostId: socket.id, hostKey: crypto.randomBytes(18).toString('hex'), music: null,
+      players: [], options: { ...DEFAULT_OPTIONS },
       state: 'lobby', selections: null, game: null, timer: null
     };
     rooms.set(room.code, room);
     addPlayer(room, socket, name);
-    reply(cb, { ok: true, code: room.code, you: socket.id });
+    reply(cb, { ok: true, code: room.code, you: socket.id, hostKey: room.hostKey });
     broadcast(room);
   });
 
@@ -335,6 +397,25 @@ io.on('connection', (socket) => {
   });
 
   socket.on('leaveRoom', () => leave(socket));
+
+  socket.on('setMusicYoutube', ({ url, videoId } = {}, cb) => {
+    const room = roomOf();
+    if (!room || room.hostId !== socket.id) return reply(cb, { ok: false, error: '방장만 음악을 바꿀 수 있어요.' });
+    if (room.state !== 'lobby') return reply(cb, { ok: false, error: '게임 중에는 음악을 바꿀 수 없어요.' });
+    const id = String(videoId || '');
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return reply(cb, { ok: false, error: '유튜브 링크를 확인해 주세요.' });
+    room.music = { kind: 'youtube', videoId: id, name: String(url || id).slice(0, 120) };
+    broadcast(room);
+    reply(cb, { ok: true });
+  });
+
+  socket.on('clearMusic', (cb) => {
+    const room = roomOf();
+    if (!room || room.hostId !== socket.id || room.state !== 'lobby') return reply(cb, { ok: false });
+    room.music = null;
+    broadcast(room);
+    reply(cb, { ok: true });
+  });
 
   socket.on('setOptions', (o = {}) => {
     const room = roomOf();
@@ -378,9 +459,13 @@ io.on('connection', (socket) => {
     const now = Date.now();
     if (!text || now - p.lastAnswerAt < 350) return;
     p.lastAnswerAt = now;
-    if (L.judge(text, [g.current.m, ...(g.current.answers || [])])) {
+    const verdict = L.judgeDetail(text, [g.current.m, ...(g.current.answers || [])]);
+    if (verdict.ok) {
       const remain = Math.max(0, g.turnEndsAt - now);
-      let points = 10 + Math.ceil(remain / 1000);
+      // 맞힌 글자 수가 많을수록 점수가 더 크게 늘어남 + 남은 시간 보너스
+      const letterPts = L.letterPoints(verdict.len);
+      const timePts = Math.ceil(remain / 1000);
+      let points = letterPts + timePts;
       const doubled = p.double;
       if (p.double) { points *= 2; p.double = false; }
       p.score += points;
@@ -390,7 +475,9 @@ io.on('connection', (socket) => {
       g.startPos = g.turnPos + g.dir;
       io.to(room.code).emit('wordResult', {
         success: true, playerId: p.id, playerName: p.name, answer: text, points, doubled,
-        word: g.current.w, meaning: g.current.m, pieces: piecesWithMeaning(room)
+        matchLen: verdict.len, letterPts, timePts,
+        word: g.current.w, meaning: g.current.m, pieces: piecesWithMeaning(room),
+        glyphs: g.dicts[g.current.di].glyphs || {}
       });
       if (room.options.itemMode) giveItem(room, p);
       broadcast(room);
@@ -406,7 +493,7 @@ io.on('connection', (socket) => {
     if (!room || room.state !== 'playing' || !g || !g.current) return reply(cb, { ok: false, error: '지금은 조회할 수 없어요.' });
     if (g.sealed.has(socket.id)) return reply(cb, { ok: false, error: '🔒 문법 봉인 상태라 이번 제시어는 조회할 수 없어요!' });
     const d = g.dicts[g.current.di];
-    reply(cb, { ok: true, dictName: d.name, grammar: d.grammar });
+    reply(cb, { ok: true, dictName: d.name, grammar: d.grammar, glyphs: d.glyphs || {} });
   });
 
   socket.on('useItem', ({ index, targetId } = {}, cb) => {
