@@ -52,12 +52,12 @@ document.addEventListener('pointerdown', unlockAudio);
 document.addEventListener('keydown', unlockAudio);
 
 function musicLabel(m) {
-  if (!m || m.kind === 'default') return '🪗 기본 뽕짝';
+  if (!m || m.kind === 'default') return '🎧 기본 BGM';
   if (m.kind === 'file') return `📁 ${m.name}`;
   return `▶️ 유튜브 · ${m.name}`;
 }
 
-/** 지금 상황에 맞는 곡 틀기: 게임 중엔 방장이 고른 음악, 그 밖엔 기본 뽕짝 */
+/** 지금 상황에 맞는 곡 틀기: 게임 중엔 방장이 고른 음악, 그 밖엔 기본 BGM */
 function syncMusic() {
   const r = S.room;
   const inGame = r && (r.state === 'playing' || r.state === 'ended');
@@ -246,6 +246,39 @@ let dicts = loadDicts();
 if (dicts) saveDicts();
 if (!dicts) { dicts = [sampleDict()]; saveDicts(); }
 
+// ================= 사전 숙련도 =================
+const MKEY = 'lexbattle.mastery.v1';
+function loadMastery() { try { return JSON.parse(localStorage.getItem(MKEY)) || {}; } catch { return {}; } }
+let mastery = loadMastery();
+function saveMastery() { try { localStorage.setItem(MKEY, JSON.stringify(mastery)); } catch { /* 무시 */ } }
+/** 가장 많이 맞힌 사전 기준 대표 칭호 */
+function myTitle() {
+  let best = null;
+  for (const [, m] of Object.entries(mastery)) if (!best || m.count > best.count) best = m;
+  const t = best && L.masteryTitle(best.count);
+  return t ? `${best.name} ${t}` : null;
+}
+function addMastery(key, name) {
+  const m = mastery[key] || { name, count: 0 };
+  const before = L.masteryTitle(m.count);
+  m.count++;
+  m.name = name;
+  mastery[key] = m;
+  saveMastery();
+  const after = L.masteryTitle(m.count);
+  if (after && after !== before) {
+    toast(`🎓 "${name}" ${after}(이)가 됐어요! (${m.count}번 맞힘)`, 4500);
+    socket.emit('setTitle', myTitle());
+  }
+  renderMyTitles();
+}
+function renderMyTitles() {
+  const box = $('#my-titles');
+  const list = Object.values(mastery).filter((m) => L.masteryTitle(m.count)).sort((a, b) => b.count - a.count).slice(0, 3);
+  box.innerHTML = list.length ? '🎓 ' + list.map((m) => `<span class="title-chip">${esc(m.name)} ${esc(L.masteryTitle(m.count))}</span>`).join(' ') : '';
+}
+renderMyTitles();
+
 // ================= 메인 화면 =================
 $('#in-name').value = localStorage.getItem('lexbattle.name') || '';
 function getName() {
@@ -257,7 +290,7 @@ function getName() {
 $('#btn-create').onclick = () => {
   const name = getName();
   if (!name) return;
-  socket.emit('createRoom', { name }, (res) => {
+  socket.emit('createRoom', { name, title: myTitle() }, (res) => {
     if (!res.ok) { $('#home-status').textContent = res.error; return; }
     S.myId = res.you;
     S.hostKey = res.hostKey || null;
@@ -269,7 +302,7 @@ function join() {
   if (!name) return;
   const code = $('#in-code').value.trim().toUpperCase();
   if (code.length < 5) { $('#home-status').textContent = '방 코드 5자리를 입력해 주세요.'; return; }
-  socket.emit('joinRoom', { name, code }, (res) => {
+  socket.emit('joinRoom', { name, code, title: myTitle() }, (res) => {
     if (!res.ok) { $('#home-status').textContent = res.error; return; }
     S.myId = res.you;
     showScreen('lobby');
@@ -335,7 +368,7 @@ function renderDictList() {
   for (const d of dicts) {
     const it = document.createElement('div');
     it.className = 'dict-item' + (d.id === editId ? ' active' : '');
-    it.innerHTML = `<b>${esc(d.name)}</b><small>${esc(dictSummary(d))}</small>`;
+    it.innerHTML = `<b>${esc(d.name)}${d.trophies ? ` <span class="trophy">🏆×${d.trophies}</span>` : ''}</b><small>${esc(dictSummary(d))}</small>`;
     it.onclick = () => openDict(d.id);
     box.appendChild(it);
   }
@@ -674,7 +707,7 @@ $('#btn-start').onclick =() => socket.emit('startGame', (res) => { if (!res.ok) 
 document.querySelectorAll('#lobby-options [data-opt]').forEach((el) => {
   el.addEventListener('change', () => {
     const key = el.dataset.opt;
-    const val = el.type === 'checkbox' ? el.checked : Number(el.value);
+    const val = el.type === 'checkbox' ? el.checked : el.dataset.type === 'text' ? el.value : Number(el.value);
     socket.emit('setOptions', { [key]: val });
   });
 });
@@ -689,7 +722,7 @@ function renderLobby() {
   ul.innerHTML = '';
   for (const p of r.players) {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="dot" style="background:${p.color}"></span><span>${esc(p.name)}</span>${p.id === r.hostId ? ' 👑' : ''}${p.id === S.myId ? ' <span class="muted">(나)</span>' : ''}`;
+    li.innerHTML = `<span class="dot" style="background:${p.color}"></span><span>${esc(p.name)}</span>${p.id === r.hostId ? ' 👑' : ''}${p.id === S.myId ? ' <span class="muted">(나)</span>' : ''}${p.title ? ` <span class="title-chip">🎓 ${esc(p.title)}</span>` : ''}`;
     ul.appendChild(li);
   }
   document.querySelectorAll('#lobby-options [data-opt]').forEach((el) => {
@@ -699,6 +732,10 @@ function renderLobby() {
     el.disabled = !isHost;
   });
   $('#opt-host-note').textContent = isHost ? '' : '(방장만 바꿀 수 있어요)';
+  const mode = r.options.mode || 'classic';
+  document.querySelectorAll('#lobby-options [data-modes]').forEach((el) => el.classList.toggle('hidden', !el.dataset.modes.split(' ').includes(mode)));
+  $('#mode-desc').textContent = L.MODES[mode].desc;
+  $('#lbl-wordcount').textContent = mode === 'create' ? '라운드 수 (최대 10)' : '제시어 수';
   // 배경음악
   $('#music-current').textContent = musicLabel(r.music);
   $('#music-controls').classList.toggle('hidden', !isHost);
@@ -713,7 +750,7 @@ function renderLobby() {
 }
 
 // ================= 대기실 배경음악 설정 (방장) =================
-$('#btn-music-default').onclick = () => socket.emit('clearMusic', () => { $('#music-progress').textContent = '기본 뽕짝으로 정했어요.'; });
+$('#btn-music-default').onclick = () => socket.emit('clearMusic', () => { $('#music-progress').textContent = '기본 BGM으로 정했어요.'; });
 $('#btn-music-yt').onclick = () => {
   const url = $('#in-music-yt').value.trim();
   const videoId = parseYouTubeId(url);
@@ -838,20 +875,40 @@ function submitSelect() {
 $('#btn-select-submit').onclick = submitSelect;
 
 // ================= 게임 HUD =================
+const MODE = () => (S.room && S.room.options.mode) || 'classic';
+const isReverse = () => MODE() === 'reverse';
+
+function teamName(t) { return `${t + 1}팀`; }
+const TEAM_COLORS = ['#ffd34d', '#4cc9f0', '#ff7ac8', '#5dd879'];
+
 function renderScoreboard() {
   const r = S.room;
   const ul = $('#scoreboard');
   if (!r) return;
   ul.innerHTML = '';
   const g = S.game;
+  const survival = r.options.mode === 'survival';
   r.players.forEach((p) => {
     const li = document.createElement('li');
-    if (g && g.turnId === p.id) li.classList.add('turn');
-    if (g && g.failed.has(p.id)) li.classList.add('failed');
-    const badges = [p.shield ? '🛡️' : '', p.double ? '✨' : '', r.options.itemMode && p.itemCount ? `🎒${p.itemCount}` : ''].join('');
-    li.innerHTML = `<span class="dot" style="background:${p.color}"></span><span class="nm">${esc(p.name)}${p.id === S.myId ? ' (나)' : ''}${p.id === r.hostId ? ' 👑' : ''}</span><span class="badges">${badges}</span><span class="sc">${p.score}</span>`;
+    if (g && (g.turnId === p.id || g.navId === p.id)) li.classList.add('turn');
+    if (g && g.failedIds && g.failedIds.has(p.id)) li.classList.add('failed');
+    if (survival && !p.alive) li.classList.add('dead');
+    const badges = [
+      r.options.mode === 'relay' && p.team >= 0 ? `<span class="team-tag" style="background:${TEAM_COLORS[p.team % 4]}">${teamName(p.team)}</span>` : '',
+      survival ? (p.alive ? '❤️'.repeat(p.lives) : '💀') : '',
+      p.combo >= 2 ? `<span class="combo-mini">🔥${p.combo}</span>` : '',
+      p.shield ? '🛡️' : '', p.double ? '✨' : '',
+      r.options.itemMode && p.itemCount ? `🎒${p.itemCount}` : ''
+    ].join('');
+    li.innerHTML = `<span class="dot" style="background:${p.color}"></span><span class="nm">${esc(p.name)}${p.id === S.myId ? ' (나)' : ''}${p.id === r.hostId ? ' 👑' : ''}${p.title ? `<small class="sb-title">🎓 ${esc(p.title)}</small>` : ''}</span><span class="badges">${badges}</span><span class="sc">${p.score}</span>`;
     ul.appendChild(li);
   });
+  const me = r.players.find((p) => p.id === S.myId);
+  const cb = $('#combo-badge');
+  if (me && me.combo >= 2 && S.screen === 'game') {
+    cb.textContent = `🔥 ${me.combo}콤보 · 다음 정답 ×${L.comboMult(me.combo + 1)}`;
+    cb.classList.remove('hidden');
+  } else cb.classList.add('hidden');
 }
 
 function renderWord() {
@@ -865,13 +922,14 @@ function renderWord() {
   el.innerHTML = g.revealed.map((c) => (c ? glyphHtml(c, g.glyphs) : '□')).join('');
 }
 
-function setAnswerEnabled(on) {
+function setAnswerEnabled(on, placeholder) {
   const box = $('#answer-box');
   const inp = $('#in-answer');
   box.classList.toggle('active', on);
   box.classList.toggle('disabled', !on);
   inp.disabled = !on;
   box.querySelector('button').disabled = !on;
+  if (placeholder) inp.placeholder = placeholder;
   if (on) { inp.value = ''; setTimeout(() => inp.focus(), 30); }
 }
 
@@ -879,21 +937,55 @@ $('#answer-box').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('#in-answer').value.trim();
   if (!v) return;
-  socket.emit('answer', v);
+  socket.emit('answer', v, (res) => { if (res && !res.ok) toast(res.error); });
+});
+
+// 고물이 되어라!: 적는 동안 가끔 글자 순서가 뒤바뀜
+let brokenUntil = 0;
+$('#in-answer').addEventListener('input', (e) => {
+  if (performance.now() > brokenUntil || e.inputType === 'insertCompositionText') return;
+  const el = e.target;
+  const cs = Array.from(el.value);
+  if (cs.length < 2 || Math.random() > 0.35) return;
+  const i = Math.floor(Math.random() * (cs.length - 1));
+  [cs[i], cs[i + 1]] = [cs[i + 1], cs[i]];
+  el.value = cs.join('');
+  $('#answer-box').classList.remove('shake');
+  void el.offsetWidth;
+  $('#answer-box').classList.add('shake');
+});
+$('#in-answer').addEventListener('compositionend', (e) => {
+  if (performance.now() > brokenUntil) return;
+  e.target.dispatchEvent(new InputEvent('input', { inputType: 'insertText' }));
 });
 
 $('#in-chat').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !e.isComposing) {
     const v = e.target.value.trim();
     if (v) socket.emit('chat', v);
     e.target.value = '';
   }
 });
+$('#in-team').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    const v = e.target.value.trim();
+    if (v) socket.emit('teamChat', v);
+    e.target.value = '';
+  }
+});
+function addTeamLog(text) {
+  const box = $('#team-log');
+  const d = document.createElement('div');
+  d.textContent = text;
+  box.appendChild(d);
+  while (box.children.length > 60) box.firstChild.remove();
+  box.scrollTop = box.scrollHeight;
+}
 
 // 기본문법 조회
-$('#btn-grammar').onclick = () => {
+function openGrammar(force) {
   const panel = $('#grammar-panel');
-  if (!panel.classList.contains('hidden')) { panel.classList.add('hidden'); return; }
+  if (!force && !panel.classList.contains('hidden')) { panel.classList.add('hidden'); return; }
   socket.emit('getGrammar', (res) => {
     const body = $('#gp-body');
     body.innerHTML = '';
@@ -911,10 +1003,108 @@ $('#btn-grammar').onclick = () => {
       body.appendChild(d);
     }
   });
-};
+}
+$('#btn-grammar').onclick = () => openGrammar(false);
 $('#gp-close').onclick = () => $('#grammar-panel').classList.add('hidden');
 
-// 아이템
+// ---------- 조각 조립기 (역번역전 · 창조 배틀 공용) ----------
+const composer = { pieces: [], glyphs: {}, onChange: null };
+function renderComposerChips(boxSel, grammar, glyphs, onPick) {
+  const box = $(boxSel);
+  box.innerHTML = '';
+  for (const g of grammar) {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.innerHTML = `${glyphHtml(g.s, glyphs)}<small>${esc(g.m)}</small>`;
+    c.onclick = () => onPick(g.s);
+    box.appendChild(c);
+  }
+}
+function composedHtml(pieces, glyphs) {
+  return pieces.length ? pieces.map((p) => `<span class="cp-piece">${glyphHtml(p, glyphs)}</span>`).join('') : '<span class="muted">조각을 눌러 주세요</span>';
+}
+function setupReverseComposer() {
+  composer.pieces = [];
+  socket.emit('getGrammar', (res) => {
+    if (!res.ok) { $('#cp-chips').innerHTML = `<span class="gp-error">${esc(res.error)}</span>`; return; }
+    composer.glyphs = sanitizeGlyphs(res.glyphs);
+    renderComposerChips('#cp-chips', res.grammar, composer.glyphs, (s) => { if (composer.pieces.join('').length < 40) composer.pieces.push(s); drawComposer(); });
+    drawComposer();
+  });
+  $('#composer').classList.remove('hidden');
+}
+function drawComposer() {
+  $('#cp-preview').innerHTML = composedHtml(composer.pieces, composer.glyphs);
+}
+$('#cp-back').onclick = () => { composer.pieces.pop(); drawComposer(); };
+$('#cp-clear').onclick = () => { composer.pieces = []; drawComposer(); };
+$('#cp-submit').onclick = () => {
+  const word = composer.pieces.join('');
+  if (!word) return toast('조각을 먼저 골라 주세요.');
+  socket.emit('answer', word, (res) => { if (res && !res.ok) toast(res.error); });
+};
+function hideComposer() { $('#composer').classList.add('hidden'); }
+
+// ---------- 메모장 ----------
+const MEMO = 'lexbattle.memo.';
+let memoKey = null;
+function memoTabs() {
+  const g = S.game;
+  const box = $('#memo-tabs');
+  box.innerHTML = '';
+  for (const d of (g && g.dicts) || []) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn small' + (d.key === memoKey ? ' on' : '');
+    b.textContent = d.name;
+    b.onclick = () => selectMemo(d.key);
+    box.appendChild(b);
+  }
+}
+function selectMemo(key) {
+  if (memoKey) saveMemo();
+  memoKey = key;
+  $('#memo-text').value = key ? (localStorage.getItem(MEMO + key) || '') : '';
+  memoTabs();
+}
+function saveMemo() { if (memoKey) { try { localStorage.setItem(MEMO + memoKey, $('#memo-text').value); } catch { /* 무시 */ } } }
+$('#memo-text').addEventListener('input', saveMemo);
+$('#btn-memo').onclick = () => { $('#memo-panel').classList.toggle('hidden'); memoTabs(); };
+$('#memo-close').onclick = () => $('#memo-panel').classList.add('hidden');
+const plainGlyphs = (str, glyphs) => Array.from(String(str)).map((ch) => (glyphs && glyphs[ch] ? '[그림]' : ch)).join('');
+function appendMemo(line) {
+  const t = $('#memo-text');
+  t.value = (t.value && !t.value.endsWith('\n') ? t.value + '\n' : t.value) + line + '\n';
+  t.scrollTop = t.scrollHeight;
+  saveMemo();
+  $('#memo-panel').classList.remove('hidden');
+}
+$('#memo-add-word').onclick = () => {
+  const g = S.game;
+  if (!g || !g.word) return;
+  appendMemo(isReverse() ? `뜻 "${g.word}" = ` : `${plainGlyphs(g.word, g.glyphs)} = `);
+  $('#memo-text').focus();
+};
+$('#memo-add-answer').onclick = () => {
+  const r = S.lastResult;
+  if (!r) return;
+  const gl = r.glyphs || {};
+  appendMemo(`${plainGlyphs(r.word, gl)} = ${r.meaning}  (${r.pieces.map((p) => `${plainGlyphs(p.s, gl)}:${p.m}`).join(' + ')})`);
+};
+
+// ---------- 출제자 힌트권 ----------
+$('#btn-owner-hint').onclick = () => {
+  const v = $('#in-owner-hint').value.trim();
+  if (!v) return;
+  socket.emit('ownerHint', v, (res) => {
+    if (!res.ok) return toast(res.error);
+    $('#owner-hint').classList.add('hidden');
+    $('#in-owner-hint').value = '';
+  });
+};
+$('#in-owner-hint').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) $('#btn-owner-hint').click(); });
+
+// ---------- 아이템 ----------
 function renderItems() {
   const box = $('#items');
   box.innerHTML = '';
@@ -983,14 +1173,23 @@ function timerLoop() {
   const g = S.game;
   const fill = $('#timer-fill');
   const txt = $('#timer-text');
+  const c = S.create;
   if (g && g.turnId) {
     const rem = Math.max(0, g.endLocal - performance.now());
     fill.style.width = Math.min(100, (rem / g.limitMs) * 100) + '%';
     fill.classList.toggle('low', rem < 3000);
     txt.textContent = `${(rem / 1000).toFixed(1)}초`;
     const sec = Math.ceil(rem / 1000);
-    if (g.turnId === S.myId && sec <= 3 && sec > 0 && sec !== lastSec) sfx.count();
+    const mine = g.turnId === S.myId || g.interruptMe;
+    if (mine && sec <= 3 && sec > 0 && sec !== lastSec) sfx.count();
     lastSec = sec;
+  } else if (c && c.endLocal) {
+    const rem = Math.max(0, c.endLocal - performance.now());
+    fill.style.width = Math.min(100, (rem / c.totalMs) * 100) + '%';
+    fill.classList.toggle('low', rem < 5000);
+    txt.textContent = `${Math.ceil(rem / 1000)}초`;
+    const el = $('#cr-timer');
+    if (el) el.textContent = `⏱ ${Math.ceil(rem / 1000)}초`;
   } else {
     txt.textContent = '';
     fill.style.width = '0%';
@@ -1000,26 +1199,62 @@ function timerLoop() {
 requestAnimationFrame(timerLoop);
 
 let resultTimer = null;
-function showResult(html, fail) {
+function showResult(html, fail, ms = 4400) {
   const card = $('#result-card');
   card.className = 'result-card' + (fail ? ' fail' : '');
   card.innerHTML = html;
   clearTimeout(resultTimer);
-  resultTimer = setTimeout(() => card.classList.add('hidden'), 4200);
+  resultTimer = setTimeout(() => card.classList.add('hidden'), ms);
 }
 function piecesHtml(pieces, glyphs) {
   return `<div class="rc-pieces">${pieces.map((p) => `<span><b>${glyphHtml(p.s, glyphs)}</b> ${esc(p.m)}</span>`).join('<span>+</span>')}</div>`;
+}
+
+// 피버 타임 (역전 이벤트)
+function setFever(on) {
+  document.body.classList.toggle('fever', !!on);
+  $('#fever-banner').classList.toggle('hidden', !on);
+  $('#fever-banner').textContent = MODE() === 'survival' ? '🔥 결승전! 점수 2배 🔥' : MODE() === 'create' ? '🔥 마지막 라운드! 득표 점수 2배 🔥' : '🔥 역전 찬스! 점수 2배 🔥';
+  stage?.setFever?.(!!on);
+  updateIntensity();
+}
+// 배경음악 강도: 기본 0 → 누가 3콤보 이상 1 → 피버 2
+function updateIntensity() {
+  const r = S.room;
+  const fever = document.body.classList.contains('fever');
+  const hot = r && r.players.some((p) => p.combo >= 3);
+  music.setIntensity?.(fever ? 2 : hot ? 1 : 0);
+}
+
+function playReactions(reactions) {
+  if (!reactions) return;
+  for (const [id, type] of Object.entries(reactions)) {
+    stage?.react?.(id, type);
+    const r = L.REACTIONS[type];
+    if (r && id === S.myId) toast(`${r.emoji} 내 캐릭터 리액션: ${r.name}!`, 2000);
+  }
+}
+
+function resetHudForWord() {
+  $('#grammar-panel').classList.add('hidden');
+  $('#result-card').classList.add('hidden');
+  $('#vote-card').classList.add('hidden');
+  $('#owner-hint').classList.add('hidden');
+  $('#hud-hint').classList.add('hidden');
+  hideComposer();
 }
 
 // ================= 서버 이벤트 =================
 socket.on('roomState', (st) => {
   S.room = st;
   stage?.setPlayers(st.players, S.myId);
-  if (st.state === 'lobby' && S.screen === 'game') { S.game = null; showScreen('lobby'); }
+  if (st.state === 'lobby' && S.screen === 'game') { S.game = null; showScreen('lobby'); setFever(false); }
   if ((st.state === 'playing' || st.state === 'select') && S.screen === 'lobby') showScreen('game');
   renderLobby();
   renderScoreboard();
-  $('#items-box').classList.toggle('hidden', !st.options.itemMode || st.state === 'lobby');
+  $('#items-box').classList.toggle('hidden', !st.options.itemMode || st.state === 'lobby' || st.options.mode === 'create');
+  $('#team-box').classList.toggle('hidden', !(st.options.mode === 'relay' && (st.state === 'playing' || st.state === 'ended')));
+  updateIntensity();
   // 미리 듣는 중에 방장이 곡을 바꾸면 바뀐 곡으로
   const key = JSON.stringify([st.state, st.music, st.options.musicVolume]);
   if (key !== S.musicKey) {
@@ -1032,11 +1267,13 @@ socket.on('roomState', (st) => {
 
 socket.on('log', ({ text, kind }) => addLog(text, kind));
 socket.on('chat', ({ name, text }) => addLog(`💬 ${name}: ${text}`, 'chat'));
+socket.on('teamChat', ({ name, text }) => addTeamLog(`${name}: ${text}`));
 
 socket.on('selectPhase', (info) => {
   showScreen('game');
-  $('#hud-round').textContent = '언어사전 고르는 중…';
+  $('#hud-round').textContent = `${L.MODES[info.mode || MODE()].icon} ${L.MODES[info.mode || MODE()].name} · 언어사전 고르는 중…`;
   $('#hud-dict').textContent = '';
+  $('#hud-sub').textContent = '';
   $('#hud-word').textContent = '';
   $('#hud-turn').textContent = '';
   $('#modal-end').classList.add('hidden');
@@ -1050,17 +1287,31 @@ socket.on('selectCancelled', () => {
   $('#lobby-status').textContent = '선택된 언어사전이 없어 시작하지 못했어요.';
 });
 
-socket.on('gameStart', ({ dicts: list, total, limit }) => {
+socket.on('gameStart', ({ mode, dicts: list, total, limit, teams }) => {
   clearInterval(selectTimer);
   $('#modal-select').classList.add('hidden');
   showScreen('game');
   $('#log').innerHTML = '';
-  S.game = { total, limit, limitMs: limit * 1000, endLocal: 0, turnId: null, failed: new Set(), word: '', revealed: [], scrambled: null, ownerId: null };
+  $('#team-log').innerHTML = '';
+  S.create = null;
+  S.lastResult = null;
+  $('#memo-add-answer').disabled = true;
+  S.game = { mode, dicts: list, total, limit, limitMs: limit * 1000, endLocal: 0, turnId: null, navId: null, failedIds: new Set(), word: '', revealed: [], scrambled: null, ownerId: null, teams };
+  selectMemo(list[0] ? list[0].key : null);
   addLog(`📚 참가 사전: ${list.map((d) => `${d.name}(${d.ownerName})`).join(', ')}`, 'good');
-  $('#hud-round').textContent = `제시어 0/${total}`;
+  const m = L.MODES[mode];
+  $('#hud-round').textContent = `${m.icon} ${m.name}`;
   $('#hud-turn').textContent = '곧 시작해요!';
+  $('#answer-box').classList.toggle('hidden', mode === 'create' || mode === 'reverse');
+  setFever(false);
   renderItems();
+  if (mode === 'relay') addTeamLog('🤝 통역사는 기본문법을 보고, 답변자에게 여기서 설명해 주세요. 답변자는 기본문법을 볼 수 없어요!');
 });
+
+function roundLabel(w) {
+  const m = L.MODES[w.mode || MODE()];
+  return w.total ? `${m.icon} ${m.name} · 제시어 ${w.index}/${w.total}` : `${m.icon} ${m.name} · ${w.index}번째 제시어`;
+}
 
 socket.on('wordReveal', (w) => {
   const g = S.game;
@@ -1069,13 +1320,19 @@ socket.on('wordReveal', (w) => {
   g.glyphs = sanitizeGlyphs(w.glyphs);
   g.revealed = Array.from(w.word).map(() => '');
   g.scrambled = null;
-  g.failed = new Set();
+  g.failedIds = new Set();
   g.turnId = null;
+  g.navId = null;
+  g.interruptMe = false;
   g.ownerId = w.ownerId;
-  $('#grammar-panel').classList.add('hidden');
-  $('#result-card').classList.add('hidden');
-  $('#hud-round').textContent = `제시어 ${w.index}/${w.total}`;
-  $('#hud-dict').textContent = `📕 ${w.dictName} · 만든 사람 ${w.ownerName}`;
+  g.dictKey = w.dictKey;
+  resetHudForWord();
+  $('#hud-round').textContent = roundLabel(w);
+  const mm = mastery[w.dictKey];
+  $('#hud-dict').textContent = `📕 ${w.dictName} · 만든 사람 ${w.ownerName}${mm ? ` · 내 숙련도 ${mm.count}회${L.masteryTitle(mm.count) ? ` (${L.masteryTitle(mm.count)})` : ''}` : ''}`;
+  $('#hud-sub').textContent = w.mode === 'reverse' ? `🔁 이 뜻을 가진 단어를 기본문법 조각으로 만들어 보세요 · 조각 ${w.pieceCount}개짜리 단어` : '';
+  if (memoKey !== w.dictKey) selectMemo(w.dictKey);
+  if (w.fever) setFever(true);
   const tb = $('#hud-turn');
   tb.className = 'turn-banner';
   tb.textContent = '🎰 제시어 추첨 중…';
@@ -1083,19 +1340,23 @@ socket.on('wordReveal', (w) => {
   renderWord();
   renderScoreboard();
   stage?.setTurn(null);
-  stage?.setGlyphImages(g.glyphs);
+  stage?.setGlyphImages(w.mode === 'reverse' ? {} : g.glyphs);
   stage?.setGlyphs(w.chars);
   if (stage) {
     stage.spinWord(w.word, w.chars, w.per, (i, ch) => { g.revealed[i] = ch; renderWord(); sfx.tick(); });
   } else {
     Array.from(w.word).forEach((ch, i) => setTimeout(() => { g.revealed[i] = ch; renderWord(); }, 900 + i * w.per));
   }
+  // 내 사전 단어면 출제자 힌트권
+  if (w.ownerId === S.myId) $('#owner-hint').classList.remove('hidden');
 });
 
-socket.on('turn', ({ playerId, limit, remainingMs }) => {
+socket.on('turn', ({ playerId, navId, limit, remainingMs }) => {
   const g = S.game;
   if (!g) return;
   g.turnId = playerId;
+  g.navId = navId || null;
+  g.interruptMe = false;
   g.limit = limit;
   g.limitMs = limit * 1000;
   g.endLocal = performance.now() + remainingMs;
@@ -1103,15 +1364,31 @@ socket.on('turn', ({ playerId, limit, remainingMs }) => {
   renderWord();
   stage?.setTurn(playerId);
   const tb = $('#hud-turn');
+  const mode = MODE();
+  hideComposer();
   if (playerId === S.myId) {
     tb.className = 'turn-banner me';
-    tb.textContent = `🎯 내 차례! 뜻을 적어 주세요 (${limit}초)`;
-    setAnswerEnabled(true);
+    if (mode === 'reverse') {
+      tb.textContent = `🎯 내 차례! 조각을 골라 단어를 만들어 주세요 (${limit}초)`;
+      setupReverseComposer();
+    } else {
+      tb.textContent = mode === 'relay'
+        ? `🎯 내가 답변자! 통역사 ${nameOf(navId)} 님의 설명을 듣고 뜻을 적어 주세요 (${limit}초)`
+        : `🎯 내 차례! 뜻을 적어 주세요 (${limit}초)`;
+      setAnswerEnabled(true, '뜻을 적어 주세요');
+    }
+    sfx.myturn();
+  } else if (navId && navId === S.myId) {
+    tb.className = 'turn-banner me';
+    tb.textContent = `📖 내가 통역사! 기본문법을 보고 팀 채팅으로 ${nameOf(playerId)} 님에게 설명해 주세요`;
+    setAnswerEnabled(false);
+    openGrammar(true);
+    setTimeout(() => $('#in-team').focus(), 50);
     sfx.myturn();
   } else {
     tb.className = 'turn-banner';
-    const own = g.ownerId === S.myId && S.room.options.skipOwn ? ' · 내 사전 단어라 이번엔 구경!' : '';
-    tb.textContent = `⏳ ${nameOf(playerId)} 님의 차례${own}`;
+    const own = g.ownerId === S.myId && S.room.options.skipOwn && mode !== 'relay' ? ' · 내 사전 단어라 이번엔 구경!' : '';
+    tb.textContent = mode === 'relay' && navId ? `🤝 통역사 ${nameOf(navId)} → 답변자 ${nameOf(playerId)}` : `⏳ ${nameOf(playerId)} 님의 차례${own}`;
     setAnswerEnabled(false);
   }
   renderScoreboard();
@@ -1125,14 +1402,24 @@ socket.on('timeShrink', ({ limit }) => toast(`⏬ 한 바퀴! 제한 시간이 $
 socket.on('turnTimeout', ({ playerId }) => {
   const g = S.game;
   if (!g) return;
-  g.failed.add(playerId);
+  g.failedIds.add(playerId);
+  if (g.navId) g.failedIds.add(g.navId);
   g.turnId = null;
+  g.navId = null;
+  g.interruptMe = false;
   addLog(`⌛ ${nameOf(playerId)} 시간 초과!`, 'bad');
   stage?.shake(playerId);
   stage?.setTurn(null);
-  if (playerId === S.myId) setAnswerEnabled(false);
+  setAnswerEnabled(false);
+  hideComposer();
   sfx.timeout();
   renderScoreboard();
+});
+
+socket.on('eliminated', ({ playerId }) => {
+  stage?.react?.(playerId, 'faint');
+  if (playerId === S.myId) toast('💀 탈락했어요… 남은 경기를 구경해요!', 4000);
+  else toast(`💀 ${nameOf(playerId)} 님 탈락!`);
 });
 
 socket.on('wrongAnswer', ({ playerId, text }) => {
@@ -1148,61 +1435,269 @@ socket.on('wrongAnswer', ({ playerId, text }) => {
   }
 });
 
+// 오레노 턴!
+socket.on('interrupt', ({ playerId, playerName }) => {
+  toast(`✋ 오레노 턴! ${playerName} 님이 끼어들었어요!`);
+  stage?.react?.(playerId, 'flex');
+  if (playerId === S.myId && S.game) {
+    S.game.interruptMe = true;
+    setAnswerEnabled(true, '✋ 오레노 턴! 한 번만 답할 수 있어요 (틀리면 -10점)');
+  }
+});
+socket.on('interruptEnd', ({ playerId, lost }) => {
+  if (playerId === S.myId) { setAnswerEnabled(false); if (S.game) S.game.interruptMe = false; toast(`✋ 실패… -${lost}점`); }
+});
+socket.on('guarded', ({ ownerName }) => { addLog(`🔐 ${ownerName} 님의 단어 지킴이! 이번 제시어는 정답 기준이 3글자예요`, 'item'); toast(`🔐 ${ownerName} 님이 단어를 지키는 중! 정답 기준 3글자`); });
+socket.on('ownerHint', ({ text, ownerName }) => {
+  const h = $('#hud-hint');
+  h.textContent = `💡 출제자 ${ownerName}의 힌트: ${text}`;
+  h.classList.remove('hidden');
+  addLog(`💡 출제자 힌트: ${text}`, 'item');
+  sfx.item();
+});
+
+// 역번역전 투표
+let voteTimer = null;
+socket.on('reverseVote', (v) => {
+  const card = $('#vote-card');
+  const mine = v.playerId === S.myId;
+  hideComposer();
+  card.innerHTML = `<h3>🔁 ${esc(v.playerName)} 님이 만든 단어</h3>
+    <div class="rc-word">${glyphHtml(v.word, sanitizeGlyphs(v.glyphs))}</div>
+    ${piecesHtml(v.pieces, sanitizeGlyphs(v.glyphs))}
+    <p class="muted">원래 단어와 다르지만, 뜻에 맞게 그럴듯하게 만들었나요? (인정되면 절반 점수)</p>
+    ${mine ? '<p class="vc-wait">다른 사람들이 투표하는 중…</p>' : `<div class="row center"><button class="btn primary" id="vote-yes">👍 인정</button><button class="btn" id="vote-no">👎 불인정</button></div>`}
+    <div class="muted" id="vote-count"></div><div class="muted" id="vote-left"></div>`;
+  card.classList.remove('hidden');
+  if (!mine) {
+    $('#vote-yes').onclick = () => { socket.emit('reverseVote', true); $('#vote-yes').classList.add('on'); $('#vote-no').classList.remove('on'); };
+    $('#vote-no').onclick = () => { socket.emit('reverseVote', false); $('#vote-no').classList.add('on'); $('#vote-yes').classList.remove('on'); };
+  }
+  const end = Date.now() + v.seconds * 1000;
+  clearInterval(voteTimer);
+  voteTimer = setInterval(() => { const el = $('#vote-left'); if (el) el.textContent = `남은 시간 ${Math.max(0, Math.ceil((end - Date.now()) / 1000))}초`; }, 250);
+});
+socket.on('reverseVoteCount', ({ yes, no, total }) => { const el = $('#vote-count'); if (el) el.textContent = `👍 ${yes} · 👎 ${no} (투표 ${yes + no}/${total})`; });
+socket.on('reverseVoteResult', ({ pass, yes, no }) => {
+  clearInterval(voteTimer);
+  $('#vote-card').classList.add('hidden');
+  toast(pass ? `👍 인정! (${yes}:${no})` : `👎 불인정 (${yes}:${no})`);
+});
+
 socket.on('wordResult', (r) => {
   const g = S.game;
   if (!g) return;
   g.turnId = null;
+  g.navId = null;
+  g.interruptMe = false;
   g.scrambled = null;
   g.revealed = Array.from(g.word);
   renderWord();
   setAnswerEnabled(false);
+  resetHudForWord();
   stage?.setTurn(null);
+  S.lastResult = r;
+  $('#memo-add-answer').disabled = false;
   const tb = $('#hud-turn');
   tb.className = 'turn-banner';
+  const gl = sanitizeGlyphs(r.glyphs);
+  const wordBlock = `<div class="rc-word">${glyphHtml(r.word, gl)}</div><div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`;
   if (r.success) {
     const p = playerById(r.playerId);
-    tb.textContent = `🎉 ${r.playerName} 정답!`;
-    const gl = sanitizeGlyphs(r.glyphs);
-    showResult(`<h2>🎉 ${esc(r.playerName)} 정답! +${r.points}${r.doubled ? ' (2배!)' : ''}</h2>
-      <div class="muted">적은 답: “${esc(r.answer)}”</div>
-      <div class="rc-score">🔤 ${r.matchLen}글자 일치 → ${r.letterPts}점${r.doubled ? ' × ✨2배' : ''}</div>
-      <div class="rc-word">${glyphHtml(r.word, gl)}</div>
-      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`, false);
-    addLog(`🎉 ${r.playerName} 정답! “${r.answer}” (${r.matchLen}글자 일치) → +${r.points}`, 'good');
+    const names = (r.winnerIds || [r.playerId]).map(nameOf).join(' + ');
+    tb.textContent = `🎉 ${names} 정답!`;
+    const extras = [
+      r.combo >= 2 ? `🔥 ${r.combo}콤보 ×${r.comboMult}` : '',
+      r.fever ? '🔥 피버 ×2' : '',
+      r.doubled ? '✨ 더블 ×2' : '',
+      r.interrupted ? '✋ 오레노 턴 성공!' : ''
+    ].filter(Boolean).join(' · ');
+    showResult(`<h2>🎉 ${esc(names)} 정답! +${r.points}</h2>
+      <div class="muted">${r.mode === 'reverse' ? '만든 단어' : '적은 답'}: “${r.mode === 'reverse' ? glyphHtml(r.answer, gl) : esc(r.answer)}”</div>
+      <div class="rc-score">${esc(r.label || '')} → 기본 ${r.base}점${extras ? ' · ' + esc(extras) : ''}</div>
+      ${r.ownerBonus ? `<div class="rc-owner">✍️ 출제자 ${esc(r.ownerName)} +${r.ownerBonus}${r.hintUsed ? ' (힌트 보너스 2배!)' : ''}</div>` : ''}
+      ${r.mode === 'reverse' ? `<div class="rc-meaning">${esc(r.meaning)}</div><div class="rc-word">${glyphHtml(r.word, gl)}</div>${piecesHtml(r.pieces, gl)}` : wordBlock}`, false, 4600);
+    addLog(`🎉 ${names} 정답! “${plainGlyphs(r.answer, gl)}” → +${r.points}${extras ? ` (${extras})` : ''}`, 'good');
     stage?.burst(p ? [p.color, '#ffd34d', '#ffffff'] : null);
-    stage?.jump(r.playerId);
+    for (const id of r.winnerIds || [r.playerId]) stage?.jump(id);
+    playReactions(r.reactions);
+    if ((r.winnerIds || [r.playerId]).includes(S.myId) && r.dictKey) addMastery(r.dictKey, r.dictName);
     sfx.correct();
   } else {
     tb.textContent = '😵 아무도 못 맞췄어요';
-    const gl = sanitizeGlyphs(r.glyphs);
-    showResult(`<h2>😵 아무도 못 맞췄어요</h2>
-      <div class="rc-word">${glyphHtml(r.word, gl)}</div>
-      <div class="rc-meaning">${esc(r.meaning)}</div>${piecesHtml(r.pieces, gl)}`, true);
-    addLog(`😵 정답은 “${r.meaning}”`, 'warn');
+    showResult(`<h2>😵 아무도 못 맞췄어요</h2>${wordBlock}`, true);
+    addLog(`😵 정답: ${plainGlyphs(r.word, gl)} = “${r.meaning}”`, 'warn');
     sfx.timeout();
   }
   renderScoreboard();
 });
 
-socket.on('gameEnd', ({ ranking }) => {
-  if (S.game) S.game.turnId = null;
+// ---------- 창조 배틀 ----------
+socket.on('createRound', (c) => {
+  const g = S.game;
+  if (!g) return;
+  resetHudForWord();
+  stage?.clearReels();
+  stage?.setTurn(null);
+  const glyphs = sanitizeGlyphs(c.glyphs);
+  S.create = { glyphs, pieces: [], endLocal: performance.now() + c.seconds * 1000, totalMs: c.seconds * 1000, submitted: false, ownerId: c.ownerId };
+  if (c.fever) setFever(true);
+  $('#hud-round').textContent = `🎨 창조 배틀 · ${c.round}/${c.total} 라운드`;
+  $('#hud-dict').textContent = `📕 ${c.dictName} · 만든 사람 ${c.ownerName}`;
+  $('#hud-sub').textContent = '이 언어의 기본문법을 마음껏 조합해서 새 단어와 뜻을 만들어 보세요!';
+  $('#hud-word').textContent = '';
+  $('#hud-turn').textContent = '✍️ 모두 동시에 작성 중…';
+  const panel = $('#create-panel');
+  panel.innerHTML = `
+    <div class="cr-head"><b>🎨 새 단어 만들기</b><span id="cr-timer" class="muted"></span></div>
+    <div class="cr-examples">${c.examples.map((e) => `<span class="cr-ex">${glyphHtml(e.w, glyphs)} = ${esc(e.m)}</span>`).join('')}</div>
+    <div id="cr-chips" class="chips"></div>
+    <div class="cp-preview-row"><div id="cr-preview" class="cp-preview"></div>
+      <button id="cr-back" class="btn small" type="button">⌫</button>
+      <button id="cr-clear" class="btn small" type="button">지우기</button></div>
+    <div class="row"><input id="cr-meaning" maxlength="100" placeholder="이 단어의 뜻 (예: 밤하늘을 수놓은 불꽃)" autocomplete="off">
+      <button id="cr-submit" class="btn primary" type="button">제출</button></div>
+    <div id="cr-status" class="muted">제출한 뒤에도 시간 안에는 고쳐서 다시 낼 수 있어요.</div>`;
+  panel.classList.remove('hidden');
+  const draw = () => { $('#cr-preview').innerHTML = composedHtml(S.create.pieces, glyphs); };
+  renderComposerChips('#cr-chips', c.grammar, glyphs, (s) => { if (S.create.pieces.join('').length < 40) S.create.pieces.push(s); draw(); });
+  draw();
+  $('#cr-back').onclick = () => { S.create.pieces.pop(); draw(); };
+  $('#cr-clear').onclick = () => { S.create.pieces = []; draw(); };
+  $('#cr-submit').onclick = () => {
+    socket.emit('createSubmit', { word: S.create.pieces.join(''), meaning: $('#cr-meaning').value }, (res) => {
+      if (!res.ok) return toast(res.error);
+      S.create.submitted = true;
+      $('#cr-status').textContent = '✅ 제출했어요! 시간이 남았다면 고쳐서 다시 낼 수 있어요.';
+      sfx.item();
+    });
+  };
+});
+socket.on('createSubmitted', ({ count, total }) => { $('#hud-turn').textContent = `✍️ 작성 중… (${count}/${total}명 제출)`; });
+socket.on('createVote', (v) => {
+  const glyphs = sanitizeGlyphs(v.glyphs);
+  if (S.create) { S.create.endLocal = performance.now() + v.seconds * 1000; S.create.totalMs = v.seconds * 1000; }
+  $('#hud-turn').textContent = '🗳️ 가장 멋진 단어에 투표하세요!';
+  const panel = $('#create-panel');
+  panel.innerHTML = `<div class="cr-head"><b>🗳️ 투표 (내 작품 빼고 하나)</b><span id="cr-timer" class="muted"></span></div>
+    <div class="cr-entries">${v.entries.map((e) => `
+      <button class="cr-entry${e.eid === v.mine ? ' mine' : ''}" data-eid="${e.eid}" ${e.eid === v.mine ? 'disabled' : ''} type="button">
+        <div class="rc-word">${glyphHtml(e.word, glyphs)}</div>
+        <div class="rc-meaning">${esc(e.meaning)}</div>
+        ${piecesHtml(e.pieces, glyphs)}
+        ${e.eid === v.mine ? '<div class="muted">내 작품</div>' : ''}
+      </button>`).join('')}</div>
+    <div id="cr-status" class="muted"></div>`;
+  panel.classList.remove('hidden');
+  panel.querySelectorAll('.cr-entry:not([disabled])').forEach((b) => {
+    b.onclick = () => socket.emit('createCast', Number(b.dataset.eid), (res) => {
+      if (!res.ok) return toast(res.error);
+      panel.querySelectorAll('.cr-entry').forEach((x) => x.classList.remove('voted'));
+      b.classList.add('voted');
+      $('#cr-status').textContent = '투표했어요! 다른 작품으로 바꿀 수도 있어요.';
+    });
+  });
+});
+socket.on('createVoteCount', ({ count }) => { const el = $('#cr-status'); if (el && !el.textContent.startsWith('투표했어요')) el.textContent = `${count}명 투표함`; });
+socket.on('createResult', (r) => {
+  const glyphs = sanitizeGlyphs(r.glyphs);
+  if (S.create) S.create.endLocal = 0;
+  const panel = $('#create-panel');
+  const iOwn = r.dictOwnerId === S.myId;
+  panel.innerHTML = `<div class="cr-head"><b>🏆 결과</b></div>
+    <div class="cr-entries">${r.results.map((e) => `
+      <div class="cr-entry result${e.winner ? ' win' : ''}">
+        <div class="cr-author">${e.winner ? '🏆 ' : ''}${esc(e.authorName)} · ${e.votes}표 · +${e.points}점</div>
+        <div class="rc-word">${glyphHtml(e.word, glyphs)}</div>
+        <div class="rc-meaning">${esc(e.meaning)}</div>
+        ${e.winner && iOwn ? `<button class="btn small primary cr-adopt" data-w="${esc(e.word)}" data-m="${esc(e.meaning)}" type="button">📥 내 사전 "${esc(r.dictName)}"에 정식 등록</button>` : ''}
+      </div>`).join('')}</div>`;
+  panel.querySelectorAll('.cr-adopt').forEach((b) => {
+    b.onclick = () => {
+      const d = dicts.find((x) => x.name === r.dictName);
+      if (!d) return toast('내 사전 목록에서 같은 이름의 사전을 찾지 못했어요.');
+      if (d.words.some((w) => w.w === b.dataset.w)) return toast('이미 있는 단어예요.');
+      d.words.push({ w: b.dataset.w, m: b.dataset.m, answers: [] });
+      saveDicts();
+      b.disabled = true;
+      b.textContent = '✅ 등록했어요!';
+    };
+  });
+  $('#hud-turn').textContent = r.winnerIds.length ? `🏆 ${r.winnerIds.map(nameOf).join(', ')} 우승!` : '라운드 끝';
+  for (const id of r.winnerIds) { stage?.jump(id); }
+  if (r.winnerIds.length) stage?.burst(null);
+  playReactions(r.reactions);
+  sfx.correct();
+  renderScoreboard();
+});
+
+// ---------- 끝 + 사전 평가 ----------
+let rateTimer = null;
+socket.on('gameEnd', ({ ranking, rating, mode }) => {
+  if (S.game) { S.game.turnId = null; S.game.navId = null; }
+  S.create = null;
   setAnswerEnabled(false);
+  resetHudForWord();
+  $('#create-panel').classList.add('hidden');
   stage?.setTurn(null);
   const ol = $('#end-ranking');
   ol.innerHTML = '';
   ranking.forEach((p, i) => {
     const li = document.createElement('li');
     const medal = ['🥇', '🥈', '🥉'][i] || `${i + 1}`;
-    li.innerHTML = `<span class="rk">${medal}</span><span class="dot" style="background:${p.color}"></span><span class="nm">${esc(p.name)}</span><span class="sc">${p.score}점</span>`;
+    const surv = mode === 'survival' ? (p.alive ? ' ❤️'.repeat(p.lives) : ' 💀') : '';
+    li.innerHTML = `<span class="rk">${medal}</span><span class="dot" style="background:${p.color}"></span><span class="nm">${esc(p.name)}${surv}</span><span class="sc">${p.score}점</span>`;
     ol.appendChild(li);
   });
   const isHost = S.room && S.room.hostId === S.myId;
   $('#btn-end-lobby').classList.toggle('hidden', !isHost);
   $('#end-note').textContent = isHost ? '' : '방장이 대기실로 돌아가면 함께 이동해요.';
+  renderRating(rating);
   $('#modal-end').classList.remove('hidden');
   stage?.burst(null);
+  if (ranking[0]) playReactions(Object.fromEntries(ranking.slice(1).map((p, i) => [p.id, ['clap', 'cry', 'bow', 'thumbs', 'faint', 'panic', 'wave'][i % 7]])));
   sfx.end();
 });
+function renderRating(rating) {
+  const box = $('#rating');
+  clearInterval(rateTimer);
+  if (!rating) { box.classList.add('hidden'); return; }
+  const pickD = { v: null };
+  const pickW = { v: null };
+  box.innerHTML = `<h3>⭐ 사전 평가 <span id="rate-left" class="muted"></span></h3>
+    <div class="rate-sec"><b>🏆 가장 재밌던 언어</b><div class="rate-list" id="rate-dicts">${rating.dicts.map((d) => `
+      <button class="rate-opt" data-i="${d.idx}" ${d.ownerId === S.myId ? 'disabled' : ''} type="button">${esc(d.name)} <small>by ${esc(d.ownerName)}</small></button>`).join('')}</div></div>
+    <div class="rate-sec"><b>💡 가장 기발한 단어</b><div class="rate-list" id="rate-words">${rating.words.map((w) => `
+      <button class="rate-opt" data-i="${w.idx}" ${w.ownerId === S.myId && !w.authorName ? 'disabled' : ''} type="button">${glyphHtml(w.word, sanitizeGlyphs(w.glyphs))} <small>${esc(w.meaning)}${w.authorName ? ` · 창작 ${esc(w.authorName)}` : ''}</small></button>`).join('')}</div></div>
+    <div class="row between"><span id="rate-status" class="muted">내 사전·내 단어에는 투표할 수 없어요.</span><button id="btn-rate" class="btn primary small" type="button">평가 보내기</button></div>`;
+  box.classList.remove('hidden');
+  const bind = (sel, ref) => box.querySelectorAll(`${sel} .rate-opt:not([disabled])`).forEach((b) => {
+    b.onclick = () => { box.querySelectorAll(`${sel} .rate-opt`).forEach((x) => x.classList.remove('on')); b.classList.add('on'); ref.v = Number(b.dataset.i); };
+  });
+  bind('#rate-dicts', pickD);
+  bind('#rate-words', pickW);
+  $('#btn-rate').onclick = () => socket.emit('rateVote', { dict: pickD.v, word: pickW.v }, (res) => {
+    $('#rate-status').textContent = res.ok ? '✅ 평가를 보냈어요! 다른 사람을 기다리는 중…' : res.error;
+  });
+  const end = Date.now() + rating.seconds * 1000;
+  rateTimer = setInterval(() => { const el = $('#rate-left'); if (el) el.textContent = `${Math.max(0, Math.ceil((end - Date.now()) / 1000))}초`; }, 250);
+}
+socket.on('rateResult', ({ dictWinner, wordWinner }) => {
+  clearInterval(rateTimer);
+  const box = $('#rating');
+  box.innerHTML = `<h3>⭐ 사전 평가 결과</h3>
+    <div class="rate-win">🏆 가장 재밌던 언어: ${dictWinner ? `<b>${esc(dictWinner.name)}</b> (${esc(dictWinner.ownerName)}) · ${dictWinner.votes}표` : '투표 없음'}</div>
+    <div class="rate-win">💡 가장 기발한 단어: ${wordWinner ? `<b>${glyphHtml(wordWinner.word, sanitizeGlyphs(wordWinner.glyphs))}</b> — ${esc(wordWinner.meaning)} · ${wordWinner.votes}표` : '투표 없음'}</div>`;
+  box.classList.remove('hidden');
+  // 내 사전이 1등이면 트로피
+  if (dictWinner && dictWinner.ownerId === S.myId) {
+    const d = dicts.find((x) => x.name === dictWinner.name);
+    if (d) { d.trophies = (d.trophies || 0) + 1; saveDicts(); }
+    toast(`🏆 내 사전 "${dictWinner.name}"이(가) 가장 재밌던 언어로 뽑혔어요!`, 5000);
+    stage?.jump(S.myId);
+  }
+});
+
 $('#btn-end-lobby').onclick = () => socket.emit('backToLobby');
 function leaveToHome() {
   S.musicKey = null;
@@ -1210,13 +1705,17 @@ function leaveToHome() {
   $('#modal-end').classList.add('hidden');
   $('#modal-select').classList.add('hidden');
   $('#grammar-panel').classList.add('hidden');
-  $('#result-card').classList.add('hidden');
+  $('#create-panel').classList.add('hidden');
+  $('#memo-panel').classList.add('hidden');
+  resetHudForWord();
   clearInterval(selectTimer);
   socket.emit('leaveRoom');
   S.room = null;
   S.game = null;
+  S.create = null;
   S.items = [];
   S.hostKey = null;
+  setFever(false);
   syncMusic();
   setAnswerEnabled(false);
   stage?.setTurn(null);
@@ -1232,11 +1731,16 @@ $('#btn-exit').onclick = () => {
 };
 socket.on('backToLobby', () => {
   $('#modal-end').classList.add('hidden');
+  $('#create-panel').classList.add('hidden');
+  resetHudForWord();
   S.game = null;
+  S.create = null;
+  setFever(false);
   stage?.clearReels();
   showScreen('lobby');
   $('#lobby-status').textContent = '';
 });
+socket.on('fever', ({ on }) => setFever(on));
 
 socket.on('myItems', (items) => { S.items = items; renderItems(); });
 socket.on('gotItem', ({ item }) => { const d = L.ITEMS[item]; toast(`🎁 아이템 획득: ${d.icon} ${d.name}`); sfx.item(); });
@@ -1251,8 +1755,10 @@ socket.on('itemUsed', (u) => {
       case 'reverse': text = `${d.icon} ${u.fromName}: 진행 방향이 ${u.dir === 1 ? '시계방향' : '반시계방향'}으로 바뀌었어요!`; break;
       case 'cut': text = `${d.icon} ${u.fromName} → ${u.targetName}: 남은 시간 -5초!`; break;
       case 'extend': text = `${d.icon} ${u.fromName}: 남은 시간 +5초!`; break;
+      case 'oreno': text = `${d.icon} ${u.fromName}: 오레노 턴!! ${u.targetName} 님 차례에 끼어들었어요!`; break;
+      case 'guard': text = `${d.icon} ${u.fromName}: 내 단어 지킴이 발동!`; break;
       case 'shield': case 'double': case 'hint': text = `${d.icon} ${u.fromName} 님이 ${d.name}을(를) 썼어요.`; break;
-      default: text = `${d.icon} ${u.fromName} → ${u.targetName}: ${d.name}!`;
+      default: text = `${d.icon} ${u.fromName} → ${u.targetName}: ${d.name}`;
     }
   }
   addLog(text, 'item');
@@ -1265,6 +1771,17 @@ socket.on('effect', (e) => {
   if (e.type === 'seal') { $('#grammar-panel').classList.add('hidden'); toast('🔒 문법 봉인! 이번 제시어는 기본문법을 조회할 수 없어요'); }
   if (e.type === 'scramble' && g) { g.scrambled = e.word; renderWord(); toast('🌀 글자가 뒤섞였어요!'); }
   if (e.type === 'hint') toast(`📜 힌트: ${e.pieces.map((p) => glyphHtml(p, g && g.glyphs)).join(' · ')}`, 6000, true);
+  if (e.type === 'fake') {
+    toast('🎭 페이크닷! 누군가 내 기본문법에 가짜 조각을 섞었어요… (어떤 게 가짜일까?)', 4500);
+    if (!$('#grammar-panel').classList.contains('hidden')) openGrammar(true);
+    if (!$('#composer').classList.contains('hidden')) setupReverseComposer();
+  }
+  if (e.type === 'broken') {
+    brokenUntil = performance.now() + e.ms;
+    toast('🔧 고물이 되어라! 15초 동안 내 키보드가 고장났어요!', 3500);
+    $('#answer-box').classList.add('broken');
+    setTimeout(() => $('#answer-box').classList.remove('broken'), e.ms);
+  }
 });
 
 socket.on('disconnect', () => {
@@ -1272,11 +1789,15 @@ socket.on('disconnect', () => {
   S.room = null;
   S.musicKey = null;
   previewing = false;
+  setFever(false);
   syncMusic();
   S.game = null;
+  S.create = null;
   clearInterval(selectTimer);
   $('#modal-select').classList.add('hidden');
   $('#modal-end').classList.add('hidden');
+  $('#create-panel').classList.add('hidden');
+  resetHudForWord();
   stage?.setPlayers([], null);
   stage?.clearReels();
   if (S.screen !== 'dicts') showScreen('home');

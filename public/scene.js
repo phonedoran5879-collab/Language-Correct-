@@ -464,6 +464,18 @@ export function createScene(canvas, opts = {}) {
     for (const [pid, av] of avatars) av.bookGlow.material.opacity = pid === id ? 1 : 0;
   }
   function jump(id) { const a = avatars.get(id); if (a) a.jump = 1; }
+  let fever = false;
+  let feverWas = false;
+  function setFever(on) { fever = !!on; }
+  /** 리액션: 각자 다른 동작 + 머리 위 이모지 */
+  function react(id, type) {
+    const a = avatars.get(id);
+    if (!a || !REACT_EMOJI[type]) return;
+    a.react = { type, t: 0, dur: type === 'faint' ? 3.6 : 3.2 };
+    a.emoji.material.map = emojiTexture(REACT_EMOJI[type]);
+    a.emoji.material.needsUpdate = true;
+    a.emoji.visible = true;
+  }
   function shake(id) { const a = avatars.get(id); if (a) { a.shake = 1; a.frown = 1.6; } }
 
   // ================= 릴 =================
@@ -733,12 +745,30 @@ export function createScene(canvas, opts = {}) {
 
     updateReels(dt, now);
 
+    // 피버 타임 조명
+    if (fever) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+      rimL.color.setHSL((t * 0.15) % 1, 1, 0.55);
+      rimR.color.setHSL((t * 0.15 + 0.5) % 1, 1, 0.55);
+      rimL.intensity = 90 + pulse * 60;
+      rimR.intensity = 70 + pulse * 50;
+      front.color.set(0xff4020);
+      front.intensity = 40 + pulse * 30;
+      key.color.setHSL(0.04, 0.6, 0.75);
+    } else if (feverWas) {
+      rimL.color.set(0x6a4cff); rimL.intensity = 55;
+      rimR.color.set(0x2ec5ff); rimR.intensity = 35;
+      front.color.set(0xffa25c); front.intensity = 30;
+      key.color.set(0xfff0d8);
+    }
+    feverWas = fever;
+
     // 전구
-    const chase = Math.floor(t * 14);
+    const chase = Math.floor(t * (fever ? 22 : 14));
     bulbs.forEach((b, i) => {
       let on;
       if (sirenT > 0) on = Math.floor(t * 8) % 2 === 0;
-      else if (spinning) on = (i + chase) % 3 === 0;
+      else if (spinning || fever) on = (i + chase) % 3 === 0;
       else on = Math.sin(t * 1.6 + i * 0.45) > 0.2;
       const target = on ? 3.2 : 0.25;
       b.material.emissiveIntensity += (target - b.material.emissiveIntensity) * Math.min(1, dt * 18);
@@ -751,6 +781,10 @@ export function createScene(canvas, opts = {}) {
       beaconMat.emissiveIntensity = 3;
       beaconLight.intensity = 80;
       beaconTarget.position.set(Math.cos(t * 7) * 6, 3.45, Math.sin(t * 7) * 6);
+    } else if (fever) {
+      beaconMat.emissiveIntensity = 2.5;
+      beaconLight.intensity = 60;
+      beaconTarget.position.set(Math.cos(t * 5) * 6, 3.45, Math.sin(t * 5) * 6);
     } else {
       beaconMat.emissiveIntensity = spinning ? 1.2 + Math.sin(t * 12) : 0.25;
       beaconLight.intensity = 0;
@@ -834,7 +868,7 @@ export function createScene(canvas, opts = {}) {
     }
   }
 
-  return { setPlayers, setTurn, spinWord, clearReels, burst, jump, shake, setGlyphs, setGlyphImages, setQuality };
+  return { setPlayers, setTurn, spinWord, clearReels, burst, jump, shake, setGlyphs, setGlyphImages, setQuality, react, setFever };
 }
 
 // =====================================================================
@@ -967,6 +1001,40 @@ function buildAvatar(p, seat, M) {
   mouth.rotation.z = Math.PI;
   head.add(mouth);
 
+  // 리액션용 부품 (평소엔 숨김)
+  const bigMouth = new THREE.Group();
+  const mouthHole = new THREE.Mesh(new THREE.SphereGeometry(0.15, 24, 16), new THREE.MeshStandardMaterial({ color: 0x3a0812, roughness: 0.8 }));
+  mouthHole.scale.set(1.1, 1, 0.35);
+  const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.08, 16, 12), new THREE.MeshStandardMaterial({ color: 0xff6f8a, roughness: 0.6 }));
+  tongue.scale.set(1.2, 0.6, 0.4);
+  tongue.position.set(0, -0.07, 0.03);
+  bigMouth.add(mouthHole, tongue);
+  bigMouth.position.set(0, -0.2, 0.44);
+  bigMouth.visible = false;
+  head.add(bigMouth);
+  const xEyes = new THREE.Group();
+  const xMat = new THREE.MeshStandardMaterial({ color: 0x1a1024 });
+  for (const sx of [-1, 1]) {
+    for (const r of [0.8, -0.8]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.035, 0.03), xMat);
+      bar.rotation.z = r;
+      bar.position.set(sx * 0.17, 0.02, 0.47);
+      xEyes.add(bar);
+    }
+  }
+  xEyes.visible = false;
+  head.add(xEyes);
+  const tears = [];
+  const tearMat = new THREE.MeshPhysicalMaterial({ color: 0x7fd4ff, roughness: 0.05, transmission: 0.3, transparent: true, opacity: 0.9, emissive: 0x2a8fd0, emissiveIntensity: 0.4 });
+  for (const sx of [-1, 1]) for (let k = 0; k < 2; k++) {
+    const tear = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 10), tearMat);
+    tear.scale.y = 1.4;
+    tear.userData = { sx, k };
+    tear.visible = false;
+    head.add(tear);
+    tears.push(tear);
+  }
+
   head.add(buildHat(seat, col, dark, M));
 
   // 팔
@@ -982,6 +1050,14 @@ function buildAvatar(p, seat, M) {
     const hand = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 16), M.skin);
     hand.position.y = -0.5;
     pivot.add(upper, cuff, hand);
+    if (sx === 1) {
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.08, 4, 8), M.skin);
+      thumb.position.set(0, -0.53, -0.1);
+      thumb.rotation.x = Math.PI / 2;
+      thumb.visible = false;
+      pivot.add(thumb);
+      pivot.userData.thumb = thumb;
+    }
     pivot.rotation.x = -1.05;
     pivot.rotation.z = sx * 0.28;
     bodyG.add(pivot);
@@ -1016,8 +1092,16 @@ function buildAvatar(p, seat, M) {
 
   root.traverse((m) => { if (m.isMesh && m !== bookGlow) { m.castShadow = true; m.receiveShadow = true; } });
 
+  const emoji = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true, toneMapped: false }));
+  emoji.position.y = 5.05;
+  emoji.scale.set(0.9, 0.9, 1);
+  emoji.renderOrder = 11;
+  emoji.visible = false;
+  root.add(emoji);
+
   return {
     root, bodyG, head, eyes, mouth, arms, book, bookGlow, seat, color: p.color,
+    bigMouth, xEyes, tears, emoji, react: null,
     label: null, name: null, score: null, isMe: null,
     jump: 0, shake: 0, frown: 0, nextBlink: performance.now() + rand(1000, 4000), blinkT: 0, phase: Math.random() * 10
   };
@@ -1207,6 +1291,224 @@ function animateAvatar(a, isTurn, t, dt) {
 
   // 책 빛
   if (isTurn) a.bookGlow.material.opacity = 0.7 + Math.sin(t * 5) * 0.3;
+
+  if (a.react) applyReaction(a, dt);
+}
+
+const REACT_EMOJI = {
+  thumbs: '👍', twerk: '🍑', panic: '😱', popcat: '😮', clap: '👏', faint: '😵', dab: '😎', cry: '😭',
+  headbang: '🤘', spin: '🌀', bow: '🙇', dance: '🕺', mindblown: '🤯', wave: '👋', salute: '🫡', flex: '💪'
+};
+const emojiCache = new Map();
+function emojiTexture(e) {
+  if (emojiCache.has(e)) return emojiCache.get(e);
+  const [c, g] = canvas(256, 256);
+  g.beginPath();
+  g.arc(128, 128, 112, 0, Math.PI * 2);
+  g.fillStyle = 'rgba(255,255,255,0.92)';
+  g.fill();
+  g.lineWidth = 8;
+  g.strokeStyle = '#ffd34d';
+  g.stroke();
+  g.font = '150px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(e, 128, 138);
+  const t = tex(c);
+  emojiCache.set(e, t);
+  return t;
+}
+
+const ease = (x) => (x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x));
+
+function endReaction(a) {
+  a.react = null;
+  a.bodyG.rotation.set(0, 0, 0);
+  a.bodyG.position.x = 0;
+  a.bodyG.scale.x = 1;
+  a.head.scale.setScalar(1);
+  a.eyes.scale.set(1, 1, 1);
+  a.eyes.position.z = 0;
+  a.eyes.rotation.z = 0;
+  a.eyes.visible = true;
+  for (const c of a.eyes.children) c.scale.set(1, 1, 1);
+  a.bigMouth.visible = false;
+  a.xEyes.visible = false;
+  a.mouth.visible = true;
+  for (const t of a.tears) t.visible = false;
+  const th = a.arms[1].userData.thumb;
+  if (th) th.visible = false;
+  a.emoji.visible = false;
+}
+
+function applyReaction(a, dt) {
+  const r = a.react;
+  r.t += dt;
+  const u = r.t;
+  if (u >= r.dur) return endReaction(a);
+  // 등장·퇴장 부드럽게
+  const k = ease(u / 0.25) * ease((r.dur - u) / 0.35);
+  const [L, R] = a.arms;
+  const b = a.bodyG;
+  const h = a.head;
+  const mix = (o, prop, v) => { o[prop] = o[prop] + (v - o[prop]) * k; };
+  // 이모지 말풍선: 톡 튀어나와서 둥실
+  const pop = Math.min(1, u / 0.2);
+  const s = (0.6 + 0.4 * Math.sin(pop * Math.PI / 2) + (u < 0.35 ? Math.sin(u / 0.35 * Math.PI) * 0.25 : 0)) * 0.95;
+  a.emoji.scale.set(s, s, 1);
+  a.emoji.position.y = 5.05 + Math.sin(u * 3) * 0.08;
+  a.emoji.material.opacity = Math.min(1, (r.dur - u) / 0.3);
+
+  switch (r.type) {
+    case 'thumbs':
+      mix(R.rotation, 'x', -2.1); mix(R.rotation, 'z', 0.15);
+      R.userData.thumb.visible = true;
+      h.rotation.x = 0.05 + Math.sin(u * 8) * 0.12 * k;
+      a.eyes.children[0].scale.y = 0.15; // 윙크
+      b.position.y += Math.abs(Math.sin(u * 6)) * 0.06 * k;
+      break;
+    case 'twerk':
+      b.rotation.y = Math.PI * k;
+      b.rotation.x = -0.42 * k;
+      b.rotation.z = Math.sin(u * 20) * 0.13 * k;
+      b.position.y += Math.abs(Math.sin(u * 20)) * 0.1 * k;
+      b.position.x = Math.sin(u * 10) * 0.06 * k;
+      mix(L.rotation, 'x', -0.55); mix(R.rotation, 'x', -0.55);
+      h.rotation.y = Math.sin(u * 5) * 0.3;
+      break;
+    case 'panic':
+      L.rotation.x = -1.6 + Math.sin(u * 23) * 1.5 * k;
+      L.rotation.z = -0.9 + Math.sin(u * 17) * 0.7 * k;
+      R.rotation.x = -1.6 + Math.sin(u * 21 + 1.3) * 1.5 * k;
+      R.rotation.z = 0.9 + Math.sin(u * 19 + 0.7) * 0.7 * k;
+      a.eyes.scale.set(1 + 1.1 * k, 1 + 1.1 * k, 1 + 1.4 * k);
+      a.eyes.position.z = (0.1 + Math.abs(Math.sin(u * 14)) * 0.08) * k;
+      a.bigMouth.visible = k > 0.3;
+      a.bigMouth.scale.set(1, 0.8 + Math.abs(Math.sin(u * 16)) * 0.5, 1);
+      a.mouth.visible = !a.bigMouth.visible;
+      h.rotation.y = Math.sin(u * 27) * 0.3 * k;
+      b.position.x = Math.sin(u * 31) * 0.05 * k;
+      b.position.y += Math.abs(Math.sin(u * 13)) * 0.12 * k;
+      break;
+    case 'popcat': {
+      const open = Math.floor(u / 0.17) % 2 === 0;
+      a.bigMouth.visible = open && k > 0.2;
+      a.mouth.visible = !a.bigMouth.visible;
+      a.bigMouth.scale.set(1.5, open ? 1.9 : 0.4, 1);
+      h.rotation.x = open ? -0.25 * k : 0.05;
+      h.scale.setScalar(1 + (open ? 0.12 : 0) * k);
+      a.eyes.scale.set(1.25, open ? 1.35 : 1, 1);
+      break;
+    }
+    case 'clap': {
+      const c = (Math.sin(u * 15) + 1) / 2;
+      mix(L.rotation, 'x', -1.45); mix(R.rotation, 'x', -1.45);
+      L.rotation.z = (0.15 + 0.4 * c) * k + (-0.28) * (1 - k);
+      R.rotation.z = -(0.15 + 0.4 * c) * k + 0.28 * (1 - k);
+      b.position.y += Math.abs(Math.sin(u * 7.5)) * 0.05 * k;
+      h.rotation.z = Math.sin(u * 7.5) * 0.08 * k;
+      break;
+    }
+    case 'faint': {
+      const f = ease(u / 0.45) * ease((r.dur - u) / 0.5);
+      b.rotation.x = -1.15 * f;
+      b.position.y += Math.sin(Math.min(u, 0.45) / 0.45 * Math.PI) * 0.2;
+      L.rotation.z = -0.28 - 1.1 * f; R.rotation.z = 0.28 + 1.1 * f;
+      L.rotation.x = R.rotation.x = -0.4;
+      a.eyes.visible = f < 0.3;
+      a.xEyes.visible = f >= 0.3;
+      a.bigMouth.visible = f >= 0.3;
+      a.bigMouth.scale.set(0.6, 0.5, 1);
+      a.mouth.visible = !a.bigMouth.visible;
+      h.rotation.z = Math.sin(u * 2) * 0.2 * f;
+      break;
+    }
+    case 'dab':
+      mix(L.rotation, 'x', -1.35); mix(L.rotation, 'z', 1.35);
+      mix(R.rotation, 'x', -0.35); mix(R.rotation, 'z', 2.35);
+      h.rotation.x = 0.55 * k;
+      h.rotation.z = 0.45 * k;
+      h.rotation.y = -0.3 * k;
+      b.rotation.z = -0.12 * k;
+      break;
+    case 'cry':
+      mix(L.rotation, 'x', -2.35); mix(L.rotation, 'z', 0.55);
+      mix(R.rotation, 'x', -2.35); mix(R.rotation, 'z', -0.55);
+      h.rotation.x = 0.3 * k;
+      h.rotation.y = Math.sin(u * 18) * 0.08 * k;
+      a.frown = 0.2;
+      for (const t of a.tears) {
+        t.visible = k > 0.2;
+        const ph = ((u * 1.6 + t.userData.k * 0.5) % 1);
+        t.position.set(t.userData.sx * (0.2 + ph * 0.04), -0.02 - ph * 0.5, 0.44 - ph * 0.05);
+        t.scale.setScalar(1 - ph * 0.4);
+        t.scale.y = 1.4;
+      }
+      b.position.y += Math.abs(Math.sin(u * 10)) * 0.03 * k;
+      break;
+    case 'headbang':
+      h.rotation.x = (0.15 + Math.abs(Math.sin(u * 11)) * 0.6) * k;
+      mix(R.rotation, 'x', -0.4); mix(R.rotation, 'z', 2.6);
+      L.rotation.x = -1.25;
+      L.rotation.z = 0.55 + Math.sin(u * 22) * 0.25 * k;
+      b.rotation.x = Math.sin(u * 11) * 0.12 * k;
+      break;
+    case 'spin':
+      b.rotation.y = ease(u / (r.dur - 0.3)) * Math.PI * 6;
+      b.position.y += Math.sin(Math.min(1, u / (r.dur - 0.3)) * Math.PI) * 0.5;
+      mix(L.rotation, 'z', -1.4); mix(R.rotation, 'z', 1.4);
+      mix(L.rotation, 'x', -0.3); mix(R.rotation, 'x', -0.3);
+      break;
+    case 'bow': {
+      const bw = Math.abs(Math.sin(u / r.dur * Math.PI * 2));
+      b.rotation.x = 0.95 * bw * k;
+      mix(L.rotation, 'x', -0.2); mix(R.rotation, 'x', -0.2);
+      mix(L.rotation, 'z', 0.15); mix(R.rotation, 'z', -0.15);
+      break;
+    }
+    case 'dance':
+      b.position.x = Math.sin(u * 8) * 0.16 * k;
+      b.rotation.z = Math.sin(u * 8) * 0.14 * k;
+      b.position.y += Math.abs(Math.sin(u * 8)) * 0.08 * k;
+      L.rotation.x = -1.3 + Math.sin(u * 8) * 1.4 * k;
+      R.rotation.x = -1.3 - Math.sin(u * 8) * 1.4 * k;
+      L.rotation.z = -0.6; R.rotation.z = 0.6;
+      h.rotation.z = -Math.sin(u * 8) * 0.18 * k;
+      break;
+    case 'mindblown': {
+      const grow = u < 1.3 ? ease(u / 1.3) : 1;
+      h.scale.setScalar(1 + 0.45 * grow * k);
+      h.rotation.y = Math.sin(u * 30) * 0.08 * grow * k;
+      a.eyes.rotation.z = u * 12;
+      a.eyes.scale.set(1.3, 1.3, 1.3);
+      mix(L.rotation, 'x', -2.6); mix(R.rotation, 'x', -2.6);
+      mix(L.rotation, 'z', 0.5); mix(R.rotation, 'z', -0.5);
+      a.bigMouth.visible = k > 0.4;
+      a.bigMouth.scale.set(0.8, 1.2, 1);
+      a.mouth.visible = !a.bigMouth.visible;
+      break;
+    }
+    case 'wave':
+      mix(R.rotation, 'x', -0.5);
+      R.rotation.z = 2.4 + Math.sin(u * 11) * 0.45 * k;
+      b.position.y += Math.abs(Math.sin(u * 5)) * 0.1 * k;
+      h.rotation.z = Math.sin(u * 5) * 0.1 * k;
+      break;
+    case 'salute':
+      mix(R.rotation, 'x', -2.55); mix(R.rotation, 'z', -0.35);
+      b.rotation.x = -0.1 * k;
+      h.rotation.x = -0.12 * k;
+      break;
+    case 'flex': {
+      const pump = 1 + Math.abs(Math.sin(u * 6)) * 0.08 * k;
+      mix(L.rotation, 'x', -0.4); mix(L.rotation, 'z', -2.1);
+      mix(R.rotation, 'x', -0.4); mix(R.rotation, 'z', 2.1);
+      b.scale.x = pump;
+      b.rotation.x = -0.12 * k;
+      a.eyes.children[1].scale.y = 0.2;
+      break;
+    }
+  }
 }
 
 // =====================================================================

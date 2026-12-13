@@ -32,6 +32,7 @@
       <button id="btn-join" class="btn">입장</button>
     </div>
     <button id="btn-dicts" class="btn ghost">📚 내 언어사전 관리</button>
+    <div id="my-titles" class="my-titles"></div>
     <label class="field row-field">그래픽 품질
       <select id="sel-quality">
         <option value="high">높음 (빛 번짐 · 그림자)</option>
@@ -79,14 +80,24 @@
       <div>
         <h3>게임 설정 <span id="opt-host-note" class="muted"></span></h3>
         <div id="lobby-options" class="options">
+          <label>게임 모드 <select data-opt="mode" data-type="text">
+            <option value="classic">🎰 클래식</option>
+            <option value="reverse">🔁 역번역전</option>
+            <option value="create">🎨 창조 배틀</option>
+            <option value="survival">💀 서바이벌</option>
+            <option value="relay">🤝 릴레이 통역</option>
+          </select></label>
+          <p id="mode-desc" class="mode-desc"></p>
+          <label data-modes="survival">목숨 <input data-opt="lives" type="number" min="1" max="5"></label>
+          <label data-modes="create">작성 시간(초) <input data-opt="createTime" type="number" min="30" max="180"></label>
           <label>언어사전 선택 수 <select data-opt="dictCount"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
-          <label>제시어 수 <input data-opt="wordCount" type="number" min="1" max="50"></label>
-          <label>시작 제한 시간(초) <input data-opt="baseTime" type="number" min="5" max="60"></label>
-          <label>한 바퀴마다 감소(초) <input data-opt="timeStep" type="number" min="0" max="5"></label>
-          <label>최소 제한 시간(초) <input data-opt="minTime" type="number" min="3" max="30"></label>
-          <label class="check"><input data-opt="itemMode" type="checkbox"> 아이템전</label>
+          <label data-modes="classic reverse relay create"><span id="lbl-wordcount">제시어 수</span> <input data-opt="wordCount" type="number" min="1" max="50"></label>
+          <label data-modes="classic reverse survival relay">시작 제한 시간(초) <input data-opt="baseTime" type="number" min="5" max="60"></label>
+          <label data-modes="classic reverse survival relay">한 바퀴마다 감소(초) <input data-opt="timeStep" type="number" min="0" max="5"></label>
+          <label data-modes="classic reverse survival relay">최소 제한 시간(초) <input data-opt="minTime" type="number" min="3" max="30"></label>
+          <label class="check" data-modes="classic reverse survival relay"><input data-opt="itemMode" type="checkbox"> 아이템전</label>
           <label class="check"><input data-opt="extended" type="checkbox"> 확장 문법 (기본문법 60개 사전 허용)</label>
-          <label class="check"><input data-opt="skipOwn" type="checkbox"> 자기 사전 단어는 자기 턴 건너뛰기</label>
+          <label class="check" data-modes="classic reverse survival"><input data-opt="skipOwn" type="checkbox"> 자기 사전 단어는 자기 턴 건너뛰기</label>
         </div>
       </div>
     </div>
@@ -95,7 +106,7 @@
       <div id="music-current" class="music-current"></div>
       <div id="music-controls" class="music-controls">
         <div class="row wrap">
-          <button id="btn-music-default" class="btn small" type="button">🪗 기본 뽕짝</button>
+          <button id="btn-music-default" class="btn small" type="button">🎧 기본 BGM</button>
           <label class="btn small">📁 mp3 · mp4 올리기<input id="in-music-file" type="file" accept=".mp3,.mp4,.m4a,audio/mpeg,audio/mp4,video/mp4" hidden></label>
         </div>
         <div class="row">
@@ -121,12 +132,16 @@
     <div id="hud-top">
       <div id="hud-round">제시어 -/-</div>
       <div id="hud-dict"></div>
+      <div id="hud-sub" class="hud-sub"></div>
       <div id="hud-word" class="word-display"></div>
       <div id="hud-turn" class="turn-banner"></div>
+      <div id="hud-hint" class="hud-hint hidden"></div>
       <div id="timer"><div id="timer-fill"></div><span id="timer-text"></span></div>
     </div>
+    <div id="fever-banner" class="fever-banner hidden">🔥 역전 찬스! 점수 2배 🔥</div>
 
     <div id="hud-actions">
+      <button id="btn-memo" class="btn">📝 메모장</button>
       <button id="btn-grammar" class="btn">📖 기본문법 조회</button>
       <button id="btn-exit" class="btn exit-btn" title="방에서 나가기">🚪 나가기</button>
     </div>
@@ -136,6 +151,31 @@
     </div>
 
     <ul id="scoreboard" class="scoreboard"></ul>
+
+    <div id="memo-panel" class="memo-panel hidden">
+      <div class="gp-head"><b>📝 해석 메모장</b><button id="memo-close" class="x">✕</button></div>
+      <div id="memo-tabs" class="memo-tabs"></div>
+      <textarea id="memo-text" placeholder="단어를 보면서 떠오르는 뜻이나 조각 해석을 적어 두세요.&#10;사전마다 따로 저장되고, 다음 판에도 남아 있어요."></textarea>
+      <div class="row wrap">
+        <button id="memo-add-word" class="btn small" type="button">＋ 지금 제시어 넣기</button>
+        <button id="memo-add-answer" class="btn small" type="button" disabled>＋ 방금 정답 기록</button>
+      </div>
+    </div>
+
+    <div id="owner-hint" class="owner-hint hidden">
+      <div class="oh-title">💡 내 사전 단어예요! 출제자 힌트권 (1회)</div>
+      <div class="row">
+        <input id="in-owner-hint" maxlength="10" placeholder="띄어쓰기 없이 한 낱말" autocomplete="off">
+        <button id="btn-owner-hint" class="btn small primary" type="button">힌트 주기</button>
+      </div>
+      <div class="muted tiny">힌트를 준 뒤 누가 맞히면 출제자 보너스가 2배!</div>
+    </div>
+
+    <div id="team-box" class="team-box hidden">
+      <div class="items-title">🤝 팀 채팅 (팀원에게만 보여요)</div>
+      <div id="team-log" class="team-log"></div>
+      <input id="in-team" maxlength="120" placeholder="통역사는 여기서 설명해 주세요 (Enter)" autocomplete="off">
+    </div>
 
     <div id="log-box">
       <div id="log"></div>
@@ -148,10 +188,25 @@
       <div id="target-picker" class="target-picker hidden"></div>
     </div>
 
+    <div id="composer" class="composer hidden">
+      <div class="cp-head"><b>🧩 조각을 눌러 단어 만들기</b><span id="cp-info" class="muted"></span></div>
+      <div id="cp-chips" class="chips"></div>
+      <div class="cp-preview-row"><div id="cp-preview" class="cp-preview"></div>
+        <button id="cp-back" class="btn small" type="button">⌫</button>
+        <button id="cp-clear" class="btn small" type="button">지우기</button>
+        <button id="cp-submit" class="btn small primary" type="button">제출</button>
+      </div>
+    </div>
+
+    <div id="combo-badge" class="combo-badge hidden"></div>
+
     <form id="answer-box" class="answer-box disabled" autocomplete="off">
       <input id="in-answer" maxlength="200" placeholder="뜻을 적어 주세요" disabled>
       <button class="btn primary" disabled>제출</button>
     </form>
+
+    <div id="vote-card" class="vote-card hidden"></div>
+    <div id="create-panel" class="create-panel panel hidden"></div>
 
     <div id="result-card" class="result-card hidden"></div>
   </div>
@@ -175,6 +230,7 @@
     <div class="panel modal-panel">
       <h2>🏆 최종 순위</h2>
       <ol id="end-ranking" class="ranking"></ol>
+      <div id="rating" class="rating hidden"></div>
       <div class="row between">
         <button id="btn-end-leave" class="btn ghost">방 나가기</button>
         <button id="btn-end-lobby" class="btn primary">대기실로</button>

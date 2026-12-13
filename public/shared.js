@@ -29,8 +29,61 @@
     reverse:  { name: '순서 뒤집기', icon: '🔄', target: 'none',  harm: false, desc: '턴 진행 방향을 반대로' },
     shield:   { name: '방어막', icon: '🛡️', target: 'self',  harm: false, desc: '다음 방해 아이템 1회 막기' },
     double:   { name: '더블 점수', icon: '✨', target: 'self',  harm: false, desc: '다음 정답 점수 2배' },
-    hint:     { name: '힌트 쪽지', icon: '📜', target: 'self',  harm: false, desc: '제시어가 어떤 기본문법 조각으로 나뉘는지 보기' }
+    hint:     { name: '힌트 쪽지', icon: '📜', target: 'self',  harm: false, desc: '제시어가 어떤 기본문법 조각으로 나뉘는지 보기' },
+    fake:     { name: '페이크닷!', icon: '🎭', target: 'other', harm: true,  desc: '상대의 기본문법 조회에 가짜 조각 하나를 몰래 섞음' },
+    broken:   { name: '고물이 되어라!', icon: '🔧', target: 'other', harm: true,  desc: '15초 동안 상대가 적는 답의 글자 순서가 가끔 뒤바뀜' },
+    oreno:    { name: '오레노 턴!', icon: '✋', target: 'turn',  harm: false, desc: '남의 차례에 끼어들어 한 번 답하기 (틀리면 -10점)' },
+    guard:    { name: '내 단어 지킴이', icon: '🔐', target: 'self',  harm: false, desc: '내 사전 단어가 나왔을 때 정답 기준을 3글자로 올림' }
   };
+  // 모드마다 못 쓰는 아이템
+  const ITEM_BLOCK = {
+    reverse: ['scramble', 'hint', 'guard', 'oreno', 'seal'],
+    relay: ['oreno'],
+    create: Object.keys(ITEMS)
+  };
+
+  const MODES = {
+    classic:  { name: '클래식', icon: '🎰', desc: '제시어의 뜻을 차례대로 맞히기' },
+    reverse:  { name: '역번역전', icon: '🔁', desc: '뜻을 보고 기본문법 조각으로 원래 단어를 만들어 내기' },
+    create:   { name: '창조 배틀', icon: '🎨', desc: '사전의 기본문법으로 새 단어와 뜻을 지어서 투표로 겨루기' },
+    survival: { name: '서바이벌', icon: '💀', desc: '시간 안에 못 맞히면 목숨이 줄고, 마지막까지 살아남으면 승리' },
+    relay:    { name: '릴레이 통역', icon: '🤝', desc: '2인 1조: 통역사만 기본문법을 보고, 답변자만 답을 적음' }
+  };
+
+  // 누가 정답을 맞혔을 때 다른 캐릭터들이 보여 주는 리액션
+  const REACTIONS = {
+    thumbs:   { name: '엄지 척', emoji: '👍' },
+    twerk:    { name: '트월킹', emoji: '🍑' },
+    panic:    { name: '호들갑', emoji: '😱' },
+    popcat:   { name: '팝캣', emoji: '😮' },
+    clap:     { name: '박수', emoji: '👏' },
+    faint:    { name: '기절', emoji: '😵' },
+    dab:      { name: '댑', emoji: '😎' },
+    cry:      { name: '질투 눈물', emoji: '😭' },
+    headbang: { name: '헤드뱅잉', emoji: '🤘' },
+    spin:     { name: '빙글빙글', emoji: '🌀' },
+    bow:      { name: '큰절', emoji: '🙇' },
+    dance:    { name: '둠칫둠칫', emoji: '🕺' },
+    mindblown:{ name: '머리 폭발', emoji: '🤯' },
+    wave:     { name: '손 흔들기', emoji: '👋' },
+    salute:   { name: '경례', emoji: '🫡' },
+    flex:     { name: '알통 자랑', emoji: '💪' }
+  };
+
+  /** 콤보 배율: 2연속 ×1.2, 3연속 ×1.5, 4연속 이상 ×2 */
+  const comboMult = (n) => (n >= 4 ? 2 : n === 3 ? 1.5 : n === 2 ? 1.2 : 1);
+
+  /** 사전 숙련도 칭호 */
+  const MASTERY = [
+    { at: 60, title: '원어민급' },
+    { at: 30, title: '능숙한 통역사' },
+    { at: 15, title: '통역사' },
+    { at: 5, title: '견습 통역사' }
+  ];
+  function masteryTitle(count) {
+    const m = MASTERY.find((x) => count >= x.at);
+    return m ? m.title : null;
+  }
 
   const chars = (s) => Array.from(s);
 
@@ -185,21 +238,25 @@
     return ans.some((t) => t === key || (t.startsWith(key) && (ENDING_SET.has(t.slice(key.length)) || t.slice(key.length) === '이')));
   }
 
-  /** 뜻 하나와 비교해 맞힌 글자 수 합계 */
-  function matchedLetters(ans, meaning) {
+  /** 뜻 하나와 비교해 맞힌 글자 수 합계 (strict: 내 단어 지킴이 — 낱말마다 최소 3글자(짧으면 전부), 합계도 3글자 이상) */
+  function matchedLetters(ans, meaning, strict) {
     const keys = meaningKeys(meaning);
     if (!keys.length) return 0;
     let total = 0;
     for (const k of keys) {
       const kl = chars(k).length;
       if (kl === 1) { if (matchOne(k, ans)) total += 1; continue; }
-      const need = needFor(k);
+      const need = strict ? Math.min(kl, 3) : needFor(k);
       let best = 0;
       for (const a of ans) {
         const n = longestCommon(k, a);
         if (n >= need && n > best) best = n;
       }
       total += best;
+    }
+    if (strict) {
+      const all = keys.reduce((n, k) => n + chars(k).length, 0);
+      if (total < Math.min(3, all)) return 0;
     }
     return total;
   }
@@ -212,12 +269,12 @@
    * - 4글자 이상 낱말: 3글자 이상 겹쳐야 인정
    * 합계가 1 이상이면 정답, len = 맞힌 글자 수 합계 (뜻 여러 개면 가장 많이 맞힌 쪽)
    */
-  function judgeDetail(answer, meaning) {
+  function judgeDetail(answer, meaning, opts = {}) {
     const rawAns = tokens(answer).filter((t) => !ENDING_SET.has(t));
     const ans = [...new Set([...rawAns.map(stripEnding), ...rawAns])];
     const meanings = (Array.isArray(meaning) ? meaning : [meaning]).filter(Boolean);
     let best = 0;
-    for (const v of meanings) best = Math.max(best, matchedLetters(ans, v));
+    for (const v of meanings) best = Math.max(best, matchedLetters(ans, v, !!opts.strict));
     if (best === 0) {
       // 뜻이 어미뿐이라 키워드가 없을 때(예: "하다"): 뜻 전체가 그대로 들어 있으면 정답
       const compact = (x) => tokens(x).join('');
@@ -243,7 +300,7 @@
 
   return {
     LIMIT_NORMAL, LIMIT_EXTENDED, MAX_WORD_LEN, MAX_GRAMMAR_LEN, MAX_WORDS,
-    ITEMS, segment, cleanDictionary, keywords, judge, judgeDetail, letterPoints, longestCommon, chars,
+    ITEMS, ITEM_BLOCK, MODES, REACTIONS, comboMult, masteryTitle, MASTERY, segment, cleanDictionary, keywords, judge, judgeDetail, letterPoints, longestCommon, chars,
     isGlyph, GLYPH_START, GLYPH_END, PNG_RE
   };
 });

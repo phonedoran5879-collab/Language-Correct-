@@ -1,47 +1,91 @@
 /* 배경음악
- * - 기본: 브라우저에서 실시간으로 만드는 신나는 뽕짝 (저작권 걱정 없음)
+ * - 기본: 브라우저에서 실시간으로 만드는 신나는 BGM (저작권 걱정 없음)
  * - 방장 설정: 업로드한 mp3/mp4 파일 또는 유튜브 링크 (반복 재생)
  */
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
-// ---------------- 뽕짝 작곡 ----------------
-// 8마디 × 8분음표. 숫자 = 음 높이(MIDI), '-' = 앞 음 늘이기, null = 쉼표
-// 음계는 뽕짝 특유의 요나누키 단음계(라 시 도 미 파)
-const MELODY = [
-  76, '-', 77, 76, 72, '-', 71, 72,
-  69, '-', '-', '-', 64, 69, 71, 72,
-  77, '-', 76, 77, 81, '-', 77, 76,
-  76, '-', '-', '-', 72, 71, 72, 76,
-  71, '-', 72, 71, 68, '-', 64, '-',
-  64, 65, 68, 71, 76, '-', 74, 71,
-  72, '-', 71, 69, 71, 72, 76, '-',
-  69, '-', '-', '-', null, 76, 77, 76
-];
-// 마디별 화음: Am Am Dm Am E7 E7 Am Am
+// ---------------- 작곡: 퓨처펑크 / 시티팝 그루브 ----------------
+// 16마디 반복. A(0~7): Fmaj7 → G7 → Em7 → Am7 × 2 / B(8~15): 재즈풍 9·13화음
 const CHORDS = [
-  { bass: 45, tones: [57, 60, 64] },
-  { bass: 45, tones: [57, 60, 64] },
-  { bass: 50, tones: [57, 62, 65] },
-  { bass: 45, tones: [57, 60, 64] },
-  { bass: 52, tones: [56, 59, 62] },
-  { bass: 52, tones: [56, 59, 64] },
-  { bass: 45, tones: [57, 60, 64] },
-  { bass: 45, tones: [57, 60, 64] }
+  { bass: 41, v: [53, 57, 60, 64] }, // Fmaj7
+  { bass: 43, v: [55, 59, 62, 65] }, // G7
+  { bass: 40, v: [52, 55, 59, 62] }, // Em7
+  { bass: 45, v: [55, 57, 60, 64] }, // Am7
+  { bass: 41, v: [53, 57, 60, 64] },
+  { bass: 43, v: [55, 59, 62, 65] },
+  { bass: 40, v: [52, 55, 59, 62] },
+  { bass: 45, v: [55, 57, 60, 64] },
+  { bass: 38, v: [53, 57, 60, 64] }, // Dm9
+  { bass: 43, v: [53, 57, 59, 64] }, // G13
+  { bass: 36, v: [55, 59, 62, 64] }, // Cmaj9
+  { bass: 45, v: [55, 58, 61, 64] }, // A7(b9)
+  { bass: 38, v: [53, 57, 60, 65] }, // Dm7
+  { bass: 40, v: [52, 56, 59, 62] }, // E7
+  { bass: 45, v: [55, 59, 60, 64] }, // Am9
+  { bass: 43, v: [55, 59, 62, 67] }  // G
 ];
+// 리드 멜로디: 마디마다 8분음표 8칸 (숫자=음, '-'=늘이기, null=쉼)
+const HOOK = [
+  [76, '-', 79, '-', 81, '-', 79, 76],
+  [74, '-', '-', '-', 71, '-', 74, '-'],
+  [76, '-', 79, '-', 83, '-', 81, 79],
+  [81, '-', '-', '-', '-', '-', null, null],
+  [76, '-', 79, '-', 81, '-', 84, 83],
+  [79, '-', '-', '-', 74, '-', 77, '-'],
+  [76, '-', 79, '-', 83, '-', 86, '-'],
+  [84, '-', '-', '-', 81, '-', 79, '-'],
+  [77, '-', 76, 74, 72, '-', 74, '-'],
+  [71, '-', 74, '-', 79, '-', '-', '-'],
+  [76, 79, 84, '-', 83, '-', 79, '-'],
+  [81, '-', 79, '-', 76, '-', 73, '-'],
+  [74, '-', 77, '-', 81, '-', 77, '-'],
+  [80, '-', '-', '-', 76, '-', 74, '-'],
+  [72, '-', 76, '-', 81, '-', '-', '-'],
+  [79, '-', 77, '-', 74, '-', 71, '-']
+];
+// 펑키한 16분음표 베이스: [칸, 음정 차이, 길이(16분음표)]
+const BASS = [[0, 0, 2], [3, 12, 1], [6, 0, 1], [8, 0, 2], [10, 12, 1], [11, 10, 1], [14, 7, 2]];
 
-class Trot {
+function makeImpulse(ctx, secs, decay) {
+  const len = Math.floor(ctx.sampleRate * secs);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+  }
+  return buf;
+}
+
+class Groove {
   constructor(ctx, out) {
     this.ctx = ctx;
     this.out = out;
-    this.tempo = 140;
+    this.tempo = 120;
+    this.intensity = 0; // 0 기본, 1 콤보 달아오름, 2 피버
     this.playing = false;
     this.timer = null;
-    // 드럼용 흰 소음
     const len = ctx.sampleRate;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    // 공간감: 리버브 + 딜레이
+    this.verb = ctx.createConvolver();
+    this.verb.buffer = makeImpulse(ctx, 2.2, 3);
+    const verbGain = ctx.createGain();
+    verbGain.gain.value = 0.22;
+    this.verb.connect(verbGain).connect(out);
+    this.delay = ctx.createDelay(1);
+    this.delay.delayTime.value = (60 / this.tempo) * 0.75;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.32;
+    const dl = ctx.createGain();
+    dl.gain.value = 0.25;
+    const dlf = ctx.createBiquadFilter();
+    dlf.type = 'highpass';
+    dlf.frequency.value = 500;
+    this.delay.connect(fb).connect(this.delay);
+    this.delay.connect(dlf).connect(dl).connect(out);
   }
 
   start() {
@@ -62,45 +106,59 @@ class Trot {
     while (this.next < this.ctx.currentTime + 0.2) {
       this.schedule(this.step, this.next, s16);
       this.next += s16;
-      this.step = (this.step + 1) % (16 * 16); // 16마디 반복
+      this.step = (this.step + 1) % (16 * 16);
     }
+  }
+
+  // 여러 소리에 보낼 출력: 원음 + 리버브 + (선택) 딜레이
+  send(node, verb = 0.6, delay = false) {
+    node.connect(this.out);
+    if (verb) { const g = this.ctx.createGain(); g.gain.value = verb; node.connect(g).connect(this.verb); }
+    if (delay) node.connect(this.delay);
   }
 
   schedule(step, t, s16) {
     const bar = Math.floor(step / 16);
     const s = step % 16;
-    const ch = CHORDS[bar % 8];
-    const second = bar >= 8; // 뒤 8마디는 더 화려하게
+    const ch = CHORDS[bar];
+    const I = this.intensity;
+    const B = bar >= 8;
 
-    // 쿵 쿵 쿵 쿵 (4분음표 킥)
+    // 드럼
     if (s % 4 === 0) this.kick(t);
-    // 짝! (2·4박 박수)
     if (s === 4 || s === 12) this.clap(t);
-    // 츠 츠 (하이햇)
-    if (s % 4 === 2) this.hat(t, 0.13, 0.11);
-    else if (s % 2 === 1) this.hat(t, 0.03, 0.05);
-    // 뒷박 베이스 (뽕짝 특유의 둥-짝)
-    if (s % 4 === 2) this.bass(ch.bass, t, s16 * 1.6);
-    if (s % 4 === 3 && second) this.bass(ch.bass + 12, t, s16 * 0.8, 0.12);
-    // 오르간 화음 찌르기
-    if (s % 4 === 2) this.stab(ch.tones, t, s16 * 1.2);
-    // 뒷부분 아르페지오
-    if (second) {
-      const arp = [...ch.tones, ch.tones[0] + 12];
-      this.arp(arp[s % 4] + 12, t, s16 * 0.9);
+    if (s % 4 === 2) this.hat(t, I >= 2 ? 0.16 : 0.09, I >= 2 ? 0.18 : 0.05);
+    else if (I >= 1 && s % 2 === 1) this.hat(t, 0.035, 0.03);
+    if (bar % 8 === 7 && s >= 12 && I >= 1) this.clap(t, 0.25 + (s - 12) * 0.06);
+    if (s === 0 && bar % 4 === 0) this.crash(t, bar === 0 ? 0.05 : 0.08);
+
+    // 마디 시작: 패드 화음 (킥마다 숨 쉬듯 눌리는 사이드체인 느낌)
+    if (s === 0) this.pad(ch.v, t, s16 * 16, I);
+
+    // 베이스
+    for (const [st, off, len] of BASS) if (st === s) this.bass(ch.bass + off, t, s16 * len * 0.9);
+
+    // 아르페지오 (콤보 이상)
+    if (I >= 1) {
+      const arp = [...ch.v, ch.v[1] + 12];
+      const order = [0, 2, 1, 3, 4, 3, 1, 2];
+      this.pluck(arp[order[s % 8]] + 12, t, s16 * 0.9);
     }
-    // 멜로디 (8분음표)
-    if (s % 2 === 0) {
-      const i = (bar % 8) * 8 + s / 2;
-      const m = MELODY[i];
+    // 피버: 뒷박 코드 찌르기
+    if (I >= 2 && (s === 3 || s === 6 || s === 11 || s === 14)) this.stab(ch.v, t, s16 * 1.2);
+
+    // 리드: B파트, A파트 뒷부분, 또는 달아오르면 항상
+    const leadOn = B || bar % 8 >= 4 || I >= 1;
+    if (leadOn && s % 2 === 0) {
+      const line = HOOK[bar];
+      const i = s / 2;
+      const m = line[i];
       if (typeof m === 'number') {
         let n = 1;
-        while (MELODY[i + n] === '-' && (i + n) % 64 !== 0) n++;
-        this.lead(m, t, n * s16 * 2 - 0.02, second);
+        while (i + n < 8 && line[i + n] === '-') n++;
+        this.lead(m, t, n * s16 * 2 - 0.03, I);
       }
     }
-    // 8마디 끝 필인
-    if (bar % 8 === 7 && s >= 12) this.tom(200 - (s - 12) * 25, t);
   }
 
   env(g, t, peak, a, d) {
@@ -113,27 +171,26 @@ class Trot {
     const c = this.ctx;
     const o = c.createOscillator();
     const g = c.createGain();
-    o.frequency.setValueAtTime(160, t);
-    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
-    this.env(g, t, 0.72, 0.003, 0.26);
+    o.frequency.setValueAtTime(130, t);
+    o.frequency.exponentialRampToValueAtTime(45, t + 0.09);
+    this.env(g, t, 0.85, 0.002, 0.3);
     o.connect(g).connect(this.out);
     o.start(t);
-    o.stop(t + 0.3);
+    o.stop(t + 0.35);
+    // 어택 클릭
+    const src = c.createBufferSource();
+    src.buffer = this.noise;
+    const f = c.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.value = 3000;
+    const cg = c.createGain();
+    this.env(cg, t, 0.12, 0.001, 0.012);
+    src.connect(f).connect(cg).connect(this.out);
+    src.start(t, Math.random() * 0.5);
+    src.stop(t + 0.03);
   }
 
-  tom(f, t) {
-    const c = this.ctx;
-    const o = c.createOscillator();
-    const g = c.createGain();
-    o.frequency.setValueAtTime(f, t);
-    o.frequency.exponentialRampToValueAtTime(f * 0.5, t + 0.15);
-    this.env(g, t, 0.4, 0.003, 0.17);
-    o.connect(g).connect(this.out);
-    o.start(t);
-    o.stop(t + 0.2);
-  }
-
-  noiseHit(t, type, freq, q, peak, dur) {
+  noiseHit(t, type, freq, q, peak, dur, verb = 0) {
     const c = this.ctx;
     const src = c.createBufferSource();
     src.buffer = this.noise;
@@ -143,97 +200,149 @@ class Trot {
     f.Q.value = q;
     const g = c.createGain();
     this.env(g, t, peak, 0.002, dur);
-    src.connect(f).connect(g).connect(this.out);
+    src.connect(f).connect(g);
+    this.send(g, verb);
     src.start(t, Math.random() * 0.5);
     src.stop(t + dur + 0.05);
   }
 
-  clap(t) {
-    for (const off of [0, 0.011, 0.022]) this.noiseHit(t + off, 'bandpass', 1400, 0.9, 0.45, off === 0.022 ? 0.16 : 0.02);
-  }
-
-  hat(t, peak, dur) { this.noiseHit(t, 'highpass', 7500, 0.7, peak, dur); }
-
-  bass(m, t, dur, vol = 0.22) {
+  clap(t, vol = 0.42) {
+    this.noiseHit(t, 'bandpass', 1800, 0.8, vol * 0.5, 0.012);
+    this.noiseHit(t + 0.012, 'bandpass', 1700, 0.8, vol * 0.5, 0.012);
+    this.noiseHit(t + 0.024, 'bandpass', 1500, 0.7, vol, 0.2, 0.9);
+    // 스네어 몸통
     const c = this.ctx;
     const o = c.createOscillator();
-    o.type = 'sawtooth';
-    o.frequency.value = mtof(m - 12);
-    const f = c.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.setValueAtTime(1400, t);
-    f.frequency.exponentialRampToValueAtTime(300, t + dur);
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(230, t);
+    o.frequency.exponentialRampToValueAtTime(160, t + 0.08);
     const g = c.createGain();
-    this.env(g, t, vol, 0.005, dur);
-    o.connect(f).connect(g).connect(this.out);
+    this.env(g, t, vol * 0.35, 0.002, 0.1);
+    o.connect(g).connect(this.out);
     o.start(t);
-    o.stop(t + dur + 0.05);
+    o.stop(t + 0.15);
   }
 
-  stab(tones, t, dur) {
+  hat(t, peak, dur) { this.noiseHit(t, 'highpass', 8500, 0.6, peak, dur); }
+
+  crash(t, peak) { this.noiseHit(t, 'highpass', 5000, 0.4, peak, 1.4, 0.8); }
+
+  bass(m, t, dur) {
     const c = this.ctx;
-    const g = c.createGain();
-    this.env(g, t, 0.06, 0.004, dur);
     const f = c.createBiquadFilter();
     f.type = 'lowpass';
-    f.frequency.value = 2200;
+    f.Q.value = 6;
+    f.frequency.setValueAtTime(1800, t);
+    f.frequency.exponentialRampToValueAtTime(220, t + Math.max(0.08, dur));
+    const g = c.createGain();
+    this.env(g, t, 0.2, 0.004, dur);
     f.connect(g).connect(this.out);
-    for (const m of tones) {
+    for (const [type, det] of [['sawtooth', 0], ['square', -1200]]) {
       const o = c.createOscillator();
-      o.type = 'square';
+      o.type = type;
       o.frequency.value = mtof(m);
+      o.detune.value = det;
       o.connect(f);
       o.start(t);
       o.stop(t + dur + 0.05);
     }
   }
 
-  arp(m, t, dur) {
+  pad(notes, t, dur, I) {
+    const c = this.ctx;
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = I >= 2 ? 3200 : I >= 1 ? 2200 : 1500;
+    const g = c.createGain();
+    const base = 0.05;
+    g.gain.setValueAtTime(0.0001, t);
+    // 박마다 킥에 눌렸다가 부풀어 오르는 펌핑
+    const beat = dur / 4;
+    for (let b = 0; b < 4; b++) {
+      const bt = t + b * beat;
+      g.gain.setValueAtTime(base * 0.15, bt);
+      g.gain.linearRampToValueAtTime(base, bt + beat * 0.55);
+    }
+    g.gain.setValueAtTime(base, t + dur - 0.03);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.05);
+    f.connect(g);
+    this.send(g, 0.8);
+    for (const m of notes) {
+      for (const det of [-11, 11]) {
+        const o = c.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.value = mtof(m);
+        o.detune.value = det;
+        o.connect(f);
+        o.start(t);
+        o.stop(t + dur + 0.1);
+      }
+    }
+  }
+
+  pluck(m, t, dur) {
     const c = this.ctx;
     const o = c.createOscillator();
-    o.type = 'triangle';
+    o.type = 'square';
     o.frequency.value = mtof(m);
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(4000, t);
+    f.frequency.exponentialRampToValueAtTime(600, t + 0.12);
     const g = c.createGain();
-    this.env(g, t, 0.05, 0.003, dur);
-    o.connect(g).connect(this.out);
+    this.env(g, t, 0.035, 0.002, dur);
+    o.connect(f).connect(g);
+    this.send(g, 0.5, true);
     o.start(t);
     o.stop(t + dur + 0.05);
   }
 
-  // 아코디언/신시사이저 느낌의 리드: 반음 아래에서 미끄러져 올라가는 꺾기 + 비브라토
-  lead(m, t, dur, bright) {
+  stab(notes, t, dur) {
     const c = this.ctx;
-    const f = mtof(m);
-    const out = c.createGain();
-    out.gain.setValueAtTime(0.0001, t);
-    out.gain.exponentialRampToValueAtTime(bright ? 0.15 : 0.13, t + 0.012);
-    out.gain.setValueAtTime(bright ? 0.15 : 0.13, t + Math.max(0.02, dur - 0.05));
-    out.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.06);
-    const lp = c.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = bright ? 3400 : 2600;
-    lp.Q.value = 1.2;
-    lp.connect(out).connect(this.out);
-    const lfo = c.createOscillator();
-    lfo.frequency.value = 6.2;
-    const lfoGain = c.createGain();
-    lfoGain.gain.setValueAtTime(0, t);
-    lfoGain.gain.linearRampToValueAtTime(dur > 0.3 ? 14 : 4, t + Math.min(0.25, dur));
-    lfo.connect(lfoGain);
-    const types = bright ? ['sawtooth', 'square'] : ['sawtooth', 'sawtooth'];
-    [-9, 9].forEach((det, i) => {
+    const g = c.createGain();
+    this.env(g, t, 0.05, 0.003, dur);
+    const f = c.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 1600;
+    f.Q.value = 0.7;
+    f.connect(g);
+    this.send(g, 0.6, true);
+    for (const m of notes) {
       const o = c.createOscillator();
-      o.type = types[i];
-      o.detune.value = det;
-      o.frequency.setValueAtTime(mtof(m - 1), t);
-      o.frequency.exponentialRampToValueAtTime(f, t + 0.055);
-      lfoGain.connect(o.detune);
-      o.connect(lp);
+      o.type = 'sawtooth';
+      o.frequency.value = mtof(m + 12);
+      o.connect(f);
       o.start(t);
-      o.stop(t + dur + 0.1);
+      o.stop(t + dur + 0.05);
+    }
+  }
+
+  // 반짝이는 신스 리드 (꺾기·비브라토 없이 깔끔하게)
+  lead(m, t, dur, I) {
+    const c = this.ctx;
+    const out = c.createGain();
+    const peak = I >= 2 ? 0.075 : 0.06;
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(peak, t + 0.008);
+    out.gain.exponentialRampToValueAtTime(peak * 0.7, t + 0.12);
+    out.gain.setValueAtTime(peak * 0.7, t + Math.max(0.13, dur - 0.04));
+    out.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.08);
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.Q.value = 2;
+    f.frequency.setValueAtTime(I >= 2 ? 6500 : 5000, t);
+    f.frequency.exponentialRampToValueAtTime(I >= 2 ? 2600 : 1800, t + 0.25);
+    f.connect(out);
+    this.send(out, 0.7, true);
+    [['square', -6], ['sawtooth', 6], ['triangle', 1200]].forEach(([type, det]) => {
+      const o = c.createOscillator();
+      o.type = type;
+      o.frequency.value = mtof(m);
+      o.detune.value = det;
+      o.connect(f);
+      o.start(t);
+      o.stop(t + dur + 0.12);
     });
-    lfo.start(t);
-    lfo.stop(t + dur + 0.1);
   }
 }
 
@@ -265,13 +374,14 @@ export function parseYouTubeId(url) {
 export function createMusic({ onError } = {}) {
   let ctx = null;
   let master = null;
-  let trot = null;
+  let groove = null;
   let audio = null;
   let yt = null;
   let current = null;      // { kind: 'default'|'file'|'youtube', key }
   let personal = 0.5;      // 내 배경음악 볼륨 (0~1)
   let hostVol = 1;         // 방장이 정한 볼륨 (0~1)
   let unlocked = false;
+  let intensity = 0;
   let wanted = null;       // 잠금 해제 전에 요청된 곡
 
   const effective = () => (current && current.kind === 'default' ? personal : personal * hostVol);
@@ -285,7 +395,8 @@ export function createMusic({ onError } = {}) {
     master = ctx.createGain();
     master.gain.value = 0;
     comp.connect(master).connect(ctx.destination);
-    trot = new Trot(ctx, comp);
+    groove = new Groove(ctx, comp);
+    groove.intensity = intensity;
     return ctx;
   }
 
@@ -297,7 +408,7 @@ export function createMusic({ onError } = {}) {
   }
 
   function stopAll() {
-    if (trot) trot.stop();
+    if (groove) groove.stop();
     if (master) master.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
     if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); audio = null; }
     if (yt) { try { yt.destroy(); } catch { /* 무시 */ } yt = null; }
@@ -320,7 +431,7 @@ export function createMusic({ onError } = {}) {
     if (src.kind === 'default') {
       ensureCtx();
       if (ctx.state === 'suspended') ctx.resume();
-      trot.start();
+      groove.start();
       applyVolume();
       return;
     }
@@ -330,7 +441,7 @@ export function createMusic({ onError } = {}) {
       audio.preload = 'auto';
       audio.src = src.url;
       audio.volume = Math.min(1, effective());
-      audio.onerror = () => { if (current && current.key === key) fail('음악 파일을 재생하지 못해서 기본 뽕짝으로 바꿨어요.'); };
+      audio.onerror = () => { if (current && current.key === key) fail('음악 파일을 재생하지 못해서 기본 BGM으로 바꿨어요.'); };
       audio.play().catch(() => { /* 아직 소리 허용 전이면 다음 클릭 때 재생 */ });
       return;
     }
@@ -352,10 +463,10 @@ export function createMusic({ onError } = {}) {
           events: {
             onReady: (e) => { applyVolume(); e.target.playVideo(); },
             onStateChange: (e) => { if (e.data === 0) e.target.playVideo(); },
-            onError: () => { if (current && current.key === key) fail('이 유튜브 영상은 다른 사이트에서 재생할 수 없게 막혀 있어서 기본 뽕짝으로 바꿨어요.'); }
+            onError: () => { if (current && current.key === key) fail('이 유튜브 영상은 다른 사이트에서 재생할 수 없게 막혀 있어서 기본 BGM으로 바꿨어요.'); }
           }
         });
-      }).catch((e) => fail(e.message + ' 기본 뽕짝으로 바꿨어요.'));
+      }).catch((e) => fail(e.message + ' 기본 BGM으로 바꿨어요.'));
     }
   }
 
@@ -381,7 +492,8 @@ export function createMusic({ onError } = {}) {
     stop: () => play({ kind: 'off' }),
     setPersonalVolume: (v) => { personal = Math.max(0, Math.min(1, v)); applyVolume(); },
     setHostVolume: (v) => { hostVol = Math.max(0, Math.min(1, v)); applyVolume(); },
+    setIntensity: (n) => { intensity = n; if (groove) groove.intensity = n; },
     get kind() { return current ? current.kind : null; }
   };
 }
-export { Trot };
+export { Groove };
