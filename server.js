@@ -236,8 +236,9 @@ function finishSelection(room) {
   for (const p of room.players) {
     for (const d of room.selections.get(p.id) || []) dicts.push({ ...d, ownerId: p.id, ownerName: p.name, key: dictKey(d) });
   }
-  const deck = [];
-  dicts.forEach((d, di) => d.words.forEach((_w, wi) => deck.push([di, wi])));
+  // 사전마다 단어 묶음을 따로 섞어 두고, 사전은 순서대로 돌아가며 하나씩 꺼냄
+  const decks = dicts.map((d) => shuffle(d.words.map((_w, wi) => wi)));
+  const deck = { length: decks.reduce((n, x) => n + x.length, 0) };
   if (!deck.length) {
     room.state = 'lobby';
     room.selections = null;
@@ -246,11 +247,10 @@ function finishSelection(room) {
     broadcast(room);
     return;
   }
-  shuffle(deck);
   const mode = room.options.mode;
   room.state = 'playing';
   room.game = {
-    mode, dicts, deck, deckPos: 0,
+    mode, dicts, decks, deckPos: dicts.map(() => 0), dictTurn: 0,
     wordIndex: 0,
     total: mode === 'survival' ? 999 : mode === 'create' ? Math.min(room.options.wordCount, 10) : room.options.wordCount,
     current: null, phase: 'intro',
@@ -260,7 +260,7 @@ function finishSelection(room) {
     hintUsed: false, guarded: false, interrupt: null,
     vote: null, create: null, appeared: [], fever: false,
     teams: mode === 'relay' ? makeTeams(room) : null,
-    createOrder: shuffle(dicts.map((_d, i) => i)),
+    createOrder: dicts.map((_d, i) => i),
     startAlive: room.players.length
   };
   const g = room.game;
@@ -286,8 +286,11 @@ function nextWord(room) {
     const alive = alivePlayers(room).length;
     if ((g.startAlive >= 2 && alive <= 1) || alive === 0 || g.wordIndex >= 100) return endGame(room);
   } else if (g.wordIndex >= g.total) return endGame(room);
-  if (g.deckPos >= g.deck.length) { shuffle(g.deck); g.deckPos = 0; }
-  const [di, wi] = g.deck[g.deckPos++];
+  // 사전 순서: 1번 사전 → 2번 사전 → … → 다시 1번 (참가자 자리 순서, 같은 사람의 사전은 고른 순서)
+  const di = g.dictTurn % g.dicts.length;
+  g.dictTurn++;
+  if (g.deckPos[di] >= g.decks[di].length) { shuffle(g.decks[di]); g.deckPos[di] = 0; }
+  const wi = g.decks[di][g.deckPos[di]++];
   const d = g.dicts[di];
   const w = d.words[wi];
   g.current = { di, w: w.w, m: w.m, answers: w.answers || [], pieces: w.pieces, ownerId: d.ownerId };
